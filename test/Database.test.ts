@@ -429,6 +429,51 @@ describe('Database', () => {
       });
     });
 
+    describe('with integer dates (Navidrome >= 0.66.0)', () => {
+      const millis = Date.UTC(2024, 0, 15, 10, 30, 0);
+
+      beforeEach(() => {
+        database
+          .prepare(
+            `
+          CREATE TABLE annotation (
+            user_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            item_type TEXT NOT NULL,
+            play_count INTEGER DEFAULT 0,
+            play_date INTEGER,
+            rating INTEGER DEFAULT 0,
+            starred INTEGER DEFAULT 0,
+            starred_at INTEGER,
+            PRIMARY KEY (user_id, item_id, item_type)
+          )
+        `
+          )
+          .run();
+      });
+
+      for (const needsCreate of [true, false]) {
+        it(`should store dates as Unix milliseconds when needsCreate is ${needsCreate}`, () => {
+          if (!needsCreate) {
+            database
+              .prepare('INSERT INTO annotation (user_id, item_id, item_type) VALUES (?, ?, ?)')
+              .run('user1', 'track1', 'media_file');
+          }
+
+          database.upsertAnnotation({
+            itemType: 'media_file',
+            userId: 'user1',
+            itemId: 'track1',
+            update: { play_date: dayjs.utc('2024-01-15 10:30:00'), starred_at: millis + 123 },
+            needsCreate
+          });
+
+          const [row] = database.query('SELECT play_date, starred_at FROM annotation');
+          assert.deepStrictEqual({ ...row }, { play_date: millis, starred_at: millis + 123 });
+        });
+      }
+    });
+
     describe('with legacy annotation schema (with ann_id)', () => {
       beforeEach(() => {
         database
