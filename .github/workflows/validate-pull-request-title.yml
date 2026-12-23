@@ -15,11 +15,11 @@ jobs:
     outputs:
       already_valid: ${{ steps.check_format.outputs.already_valid }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Auto-format PR Title
         id: check_format
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -76,7 +76,7 @@ jobs:
     needs: auto-format-pr
     if: ${{ needs.auto-format-pr.outputs.already_valid != 'true' }}
     steps:
-      - uses: amannn/action-semantic-pull-request@v5
+      - uses: amannn/action-semantic-pull-request@v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

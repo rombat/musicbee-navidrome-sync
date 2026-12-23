@@ -74,10 +74,10 @@ type FoundTrackRow = {
   album_artist: string;
   album_artist_id: string;
   annotation_play_count: number | null;
-  annotation_play_date: string | null;
+  annotation_play_date: string | number | null;
   annotation_rating: number | null;
   annotation_starred: number | null;
-  annotation_starred_at: string | null;
+  annotation_starred_at: string | number | null;
 };
 
 type AlbumWithStatsRow = {
@@ -87,10 +87,10 @@ type AlbumWithStatsRow = {
   total_tracks_play_count: number;
   tracks_rated_count: number;
   tracks_rating_sum: number;
-  tracks_last_played: string | null;
+  tracks_last_played: string | number | null;
   album_rating: number | null;
   album_play_count: number | null;
-  album_last_played: string | null;
+  album_last_played: string | number | null;
 };
 
 type ArtistWithStatsRow = {
@@ -100,15 +100,14 @@ type ArtistWithStatsRow = {
   total_tracks_play_count: number;
   tracks_rated_count: number;
   tracks_rating_sum: number;
-  tracks_last_played: string | null;
+  tracks_last_played: string | number | null;
   artist_rating: number | null;
   artist_play_count: number | null;
-  artist_last_played: string | null;
+  artist_last_played: string | number | null;
 };
 
 class MBNDSynchronizer {
   private readonly REQUIRED_HEADERS: readonly string[];
-  // biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed via destructuring (const { paths } = this)
   private paths: SyncPaths;
   private options: SyncOptions;
   private start: Dayjs;

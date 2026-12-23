@@ -20,8 +20,8 @@ export type AnnotationUpdate = {
   play_count?: number;
   starred?: number;
   rating?: number;
-  play_date?: Dayjs | string | null;
-  starred_at?: Dayjs | string | null;
+  play_date?: Dayjs | string | number | null;
+  starred_at?: Dayjs | string | number | null;
   ann_id?: string;
 };
 
@@ -51,7 +51,7 @@ class Database {
     this.db = new DatabaseSync(dbFilePath);
 
     const result = this.db.prepare('SELECT 1 as test').get() as { test: number } | undefined;
-    if (!result || result.test !== 1) {
+    if (result?.test !== 1) {
       throw new Error('Database connection test failed');
     }
 
@@ -95,6 +95,11 @@ class Database {
     return 'ann_id' in schema;
   }
 
+  // Navidrome >= 0.66.0 stores dates as UTC Unix milliseconds instead of text
+  hasMillisDates(): boolean {
+    return this.getTableSchema('annotation').play_date?.type === 'INTEGER';
+  }
+
   hasMediaFileArtistsTable(): boolean {
     return this.tableExists('media_file_artists');
   }
@@ -122,15 +127,18 @@ class Database {
     this.db.close();
   }
 
+  private toDbDate(date: Dayjs | string | number): string | number {
+    // If already a dayjs object (from CSV), use as-is; if string, treat as UTC
+    const utcDate = dayjs.isDayjs(date) ? date : dayjs.utc(date);
+    return this.hasMillisDates() ? utcDate.valueOf() : utcDate.format('YYYY-MM-DD HH:mm:ss');
+  }
+
   upsertAnnotation({ itemType, userId, itemId, update, needsCreate }: UpsertAnnotationParams): void {
     if (update.play_date) {
-      const playDate = dayjs.isDayjs(update.play_date) ? update.play_date : dayjs.utc(update.play_date);
-      update.play_date = playDate.format('YYYY-MM-DD HH:mm:ss');
+      update.play_date = this.toDbDate(update.play_date);
     }
     if (update.starred_at) {
-      // If already a dayjs object (from CSV), use as-is; if string, treat as UTC
-      const starredAt = dayjs.isDayjs(update.starred_at) ? update.starred_at : dayjs.utc(update.starred_at);
-      update.starred_at = starredAt.format('YYYY-MM-DD HH:mm:ss');
+      update.starred_at = this.toDbDate(update.starred_at);
     }
 
     if (needsCreate) {

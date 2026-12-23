@@ -62,6 +62,21 @@ describe('isDateAfter', () => {
     });
   });
 
+  describe('Unix milliseconds comparisons (Navidrome >= 0.66.0)', () => {
+    const dbDate = Date.UTC(2025, 0, 10, 9, 0, 0);
+
+    it('should compare a dayjs date with milliseconds', () => {
+      assert.strictEqual(isDateAfter(dayjs.utc('2025-01-10 09:00:01'), dbDate), true);
+      assert.strictEqual(isDateAfter(dayjs.utc('2025-01-10 09:00:00'), dbDate), false);
+      assert.strictEqual(isDateAfter(dayjs.utc('2025-01-10 08:59:59'), dbDate), false);
+    });
+
+    it('should compare milliseconds with milliseconds', () => {
+      assert.strictEqual(isDateAfter(dbDate + 1, dbDate), true);
+      assert.strictEqual(isDateAfter(dbDate, dbDate), false);
+    });
+  });
+
   describe('null and undefined handling', () => {
     it('should return false when first date is null', () => {
       const result = isDateAfter(null, '2025-01-10 09:00:00');

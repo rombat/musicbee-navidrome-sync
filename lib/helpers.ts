@@ -57,9 +57,9 @@ const findBestMatch = <T extends WithPath>(
  * Safe date comparison - handles dayjs objects vs database strings
  * All comparisons are done in UTC to ensure consistency
  * dateA usually comes from CSV (already a dayjs UTC object)
- * dateB usually comes from the database as a UTC-formatted string
+ * dateB usually comes from the database, as a UTC-formatted string or Unix milliseconds (Navidrome >= 0.66.0)
  */
-const isDateAfter = (dateA: Dayjs | string | null | undefined, dateB: string | null | undefined): boolean => {
+const isDateAfter = (dateA: Dayjs | string | number | null | undefined, dateB: string | number | null | undefined): boolean => {
   if (!dateA) {
     return false;
   }
