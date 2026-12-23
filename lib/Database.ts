@@ -51,7 +51,7 @@ class Database {
     this.db = new DatabaseSync(dbFilePath);
 
     const result = this.db.prepare('SELECT 1 as test').get() as { test: number } | undefined;
-    if (!result || result.test !== 1) {
+    if (result?.test !== 1) {
       throw new Error('Database connection test failed');
     }
 

@@ -17,26 +17,24 @@
     "prepare": "lefthook install"
   },
   "dependencies": {
-    "camelcase": "9.0.0",
+    "camelcase": "10.0.0",
     "cli-progress": "3.12.0",
-    "commander": "14.0.3",
+    "commander": "15.1.0",
     "csvtojson": "2.0.14",
-    "dayjs": "1.11.20"
+    "dayjs": "1.11.23"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.4.15",
-    "@semantic-release/changelog": "6.0.3",
+    "@biomejs/biome": "2.6.11",
     "@semantic-release/exec": "7.1.0",
-    "@semantic-release/git": "10.0.1",
-    "@semantic-release/github": "12.0.8",
+    "@semantic-release/github": "12.0.11",
     "@types/cli-progress": "3.11.6",
-    "@types/node": "22.19.19",
-    "@yao-pkg/pkg": "6.21.0",
-    "esbuild": "0.28.1",
-    "lefthook": "2.1.6",
-    "resedit-cli": "3.1.0",
-    "semantic-release": "25.0.3",
-    "tsx": "4.22.0",
+    "@types/node": "22.20.8",
+    "@yao-pkg/pkg": "6.26.3",
+    "esbuild": "0.28.2",
+    "lefthook": "2.3.3",
+    "resedit-cli": "3.1.1",
+    "semantic-release": "25.0.9",
+    "tsx": "4.23.16",
     "typescript": "7.0.2"
   },
   "engines": {
