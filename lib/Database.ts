@@ -104,6 +104,11 @@ class Database {
     return this.tableExists('media_file_artists');
   }
 
+  // Recent Navidrome versions keep the rows of files they no longer find, flagged as missing
+  hasMissingColumn(): boolean {
+    return 'missing' in this.getTableSchema('media_file');
+  }
+
   query<T = Record<string, unknown>>(sql: string, params: SQLInputValue[] = []): T[] {
     return this.db.prepare(sql).all(...params) as T[];
   }

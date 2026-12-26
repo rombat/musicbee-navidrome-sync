@@ -82,7 +82,8 @@ describe('MBNDSynchronizer', () => {
           }
         ]),
         upsertAnnotation: mock.fn(),
-        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb())
+        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false)
       };
 
       const internals = synchronizer as unknown as SynchronizerInternals;
@@ -133,7 +134,8 @@ describe('MBNDSynchronizer', () => {
       const mockDatabase = {
         query: mock.fn(() => []), // no match -> not found
         upsertAnnotation: mock.fn(),
-        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb())
+        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false)
       };
 
       const writeFileSyncMock = mock.method(fs, 'writeFileSync', () => {});
@@ -187,7 +189,8 @@ describe('MBNDSynchronizer', () => {
       const mockDatabase = {
         query: mock.fn(() => mockAlbumData),
         upsertAnnotation: mock.fn(),
-        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb())
+        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false)
       };
 
       (synchronizer as unknown as SynchronizerInternals).database = mockDatabase;
@@ -229,6 +232,7 @@ describe('MBNDSynchronizer', () => {
         query: mock.fn(() => mockArtistData),
         upsertAnnotation: mock.fn(),
         executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false),
         hasMediaFileArtistsTable: mock.fn(() => false)
       };
 

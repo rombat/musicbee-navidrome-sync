@@ -30,9 +30,9 @@ describe('sync rules on a real database', () => {
     return rows;
   };
 
-  const addTrack = (id: string) =>
+  const addTrack = (id: string, { file = id, folder = 'Artist/Album', missing = 0 } = {}) =>
     execute(
-      `INSERT INTO media_file VALUES ('${id}', 'Artist/Album/${id}.mp3', '${id}', 'Album', 'al1', 'ar1', 'Artist', 'ar1')`,
+      `INSERT INTO media_file VALUES ('${id}', '${folder}/${file}.mp3', '${file}', 'Album', 'al1', 'ar1', 'Artist', 'ar1', ${missing})`,
       `INSERT INTO media_file_artists VALUES ('${id}', 'ar1', 'artist')`
     );
 
@@ -62,7 +62,7 @@ describe('sync rules on a real database', () => {
       'CREATE TABLE album (id TEXT, name TEXT)',
       'CREATE TABLE artist (id TEXT, name TEXT)',
       `CREATE TABLE media_file (id TEXT, path TEXT, title TEXT, album TEXT, album_id TEXT, artist_id TEXT, album_artist TEXT,
-        album_artist_id TEXT)`,
+        album_artist_id TEXT, missing BOOLEAN DEFAULT FALSE NOT NULL)`,
       'CREATE TABLE media_file_artists (media_file_id TEXT, artist_id TEXT, role TEXT)',
       `CREATE TABLE annotation (user_id TEXT, item_id TEXT, item_type TEXT, play_count INTEGER DEFAULT 0, rating INTEGER DEFAULT 0,
         starred BOOL DEFAULT FALSE NOT NULL, play_date INTEGER, starred_at INTEGER, UNIQUE (user_id, item_id, item_type))`,
@@ -101,6 +101,32 @@ describe('sync rules on a real database', () => {
       { item_id: 'al1', play_count: 3 },
       { item_id: 'ar1', play_count: 3 },
       { item_id: 't1', play_count: 3 }
+    ]);
+  });
+
+  it('should not give the plays of a missing file to another file with the same name', async () => {
+    addTrack('gone', { file: 'Intro', missing: 1 });
+    addTrack('other', { file: 'Intro', folder: 'Other Artist/Album' });
+    await fullSync([{ id: 'Intro', playCount: 3 }]);
+    assert.deepStrictEqual(select('SELECT * FROM annotation'), []);
+  });
+
+  it('should ignore missing files', async () => {
+    addTrack('moved-old', { file: 'moved', missing: 1 });
+    addTrack('moved-new', { file: 'moved' });
+    addTrack('deleted', { missing: 1 });
+    execute("INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('oldest', 'moved-old', 'media_file', 7)");
+
+    await fullSync([
+      { id: 'moved', playCount: 7 },
+      { id: 'deleted', playCount: 3 }
+    ]);
+
+    assert.deepStrictEqual(select('SELECT item_id, play_count FROM annotation ORDER BY item_id'), [
+      { item_id: 'al1', play_count: 7 },
+      { item_id: 'ar1', play_count: 7 },
+      { item_id: 'moved-new', play_count: 7 },
+      { item_id: 'moved-old', play_count: 7 }
     ]);
   });
 

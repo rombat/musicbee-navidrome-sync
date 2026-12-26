@@ -73,6 +73,7 @@ type FoundTrackRow = {
   artist_id: string;
   album_artist: string;
   album_artist_id: string;
+  missing: number;
   annotation_play_count: number | null;
   annotation_play_date: string | number | null;
   annotation_rating: number | null;
@@ -342,6 +343,10 @@ class MBNDSynchronizer {
     return processedCount;
   }
 
+  private getMissingFilter(): string {
+    return this.database.hasMissingColumn() ? 'AND mf.missing = 0' : '';
+  }
+
   async fullSync(): Promise<void> {
     const { options, user, database, paths } = this;
 
@@ -363,6 +368,9 @@ class MBNDSynchronizer {
       progressBar.start(totalEligibleTracks, 0);
     }
 
+    // Missing files stay candidates, after the present ones: their plays must not go to another file with the same name
+    const missingColumn = database.hasMissingColumn() ? 'mf.missing' : '0';
+
     await this.database.executeTransaction(async () => {
       await this.processCsv('process', (track: CsvTrack) => {
         progressBar?.increment();
@@ -378,6 +386,7 @@ class MBNDSynchronizer {
             mf.artist_id,
             mf.album_artist,
             mf.album_artist_id,
+            ${missingColumn} as missing,
             a.play_count as annotation_play_count,
             a.play_date as annotation_play_date,
             a.rating as annotation_rating,
@@ -391,12 +400,13 @@ class MBNDSynchronizer {
           )
           WHERE mf.title = ?
           AND mf.path LIKE ?
+          ORDER BY missing
         `,
           [user.id, track.title, `%${track.filename}`]
         );
         const foundTrack = findBestMatch(track, foundTracks);
 
-        if (!foundTrack) {
+        if (!foundTrack || foundTrack.missing) {
           notFoundTracksCount++;
           if (options.exportNotFound) {
             const separator = track.filePath.includes('\\') ? '\\' : '/';
@@ -499,7 +509,7 @@ class MBNDSynchronizer {
         MAX(aa.play_date) AS album_last_played,
         MAX(aa.starred) AS album_starred
       FROM album a
-      INNER JOIN media_file mf ON mf.album_id = a.id
+      INNER JOIN media_file mf ON (mf.album_id = a.id ${this.getMissingFilter()})
       LEFT JOIN annotation ta ON (
         ta.item_id = mf.id
         AND ta.item_type = 'media_file'
@@ -614,9 +624,11 @@ class MBNDSynchronizer {
       );
     }
 
+    const missingFilter = this.getMissingFilter();
     const { joinClause, countColumn, annotationJoin } = hasMediaFileArtists
       ? {
-          joinClause: `INNER JOIN media_file_artists mfa ON (mfa.artist_id = ar.id AND mfa.role = 'artist')`,
+          joinClause: `INNER JOIN media_file_artists mfa ON (mfa.artist_id = ar.id AND mfa.role = 'artist')
+            INNER JOIN media_file mf ON (mf.id = mfa.media_file_id ${missingFilter})`,
           countColumn: 'COUNT(mfa.media_file_id) AS total_tracks',
           annotationJoin: `LEFT JOIN annotation ta ON (
             ta.item_id = mfa.media_file_id
@@ -625,7 +637,7 @@ class MBNDSynchronizer {
           )`
         }
       : {
-          joinClause: 'INNER JOIN media_file mf ON mf.artist_id = ar.id',
+          joinClause: `INNER JOIN media_file mf ON (mf.artist_id = ar.id ${missingFilter})`,
           countColumn: 'COUNT(mf.id) AS total_tracks',
           annotationJoin: `LEFT JOIN annotation ta ON (
             ta.item_id = mf.id
