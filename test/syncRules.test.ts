@@ -83,6 +83,27 @@ describe('sync rules on a real database', () => {
     assert.deepStrictEqual(select('SELECT DISTINCT user_id FROM annotation'), [{ user_id: 'oldest' }]);
   });
 
+  it('should update annotations whose play count and rating are null', async () => {
+    addTrack('t1');
+    for (const [id, type] of [
+      ['t1', 'media_file'],
+      ['al1', 'album'],
+      ['ar1', 'artist']
+    ]) {
+      execute(
+        `INSERT INTO annotation (user_id, item_id, item_type, play_count, rating) VALUES ('oldest', '${id}', '${type}', NULL, NULL)`
+      );
+    }
+
+    await fullSync([{ id: 't1', playCount: 3 }]);
+
+    assert.deepStrictEqual(select('SELECT item_id, play_count FROM annotation ORDER BY item_id'), [
+      { item_id: 'al1', play_count: 3 },
+      { item_id: 'ar1', play_count: 3 },
+      { item_id: 't1', play_count: 3 }
+    ]);
+  });
+
   describe('last played dates', () => {
     it('should stop without changing anything when a date does not match the format', async () => {
       addTrack('t1');

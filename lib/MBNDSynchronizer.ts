@@ -91,6 +91,7 @@ type AlbumWithStatsRow = {
   album_rating: number | null;
   album_play_count: number | null;
   album_last_played: string | number | null;
+  album_starred: number | null;
 };
 
 type ArtistWithStatsRow = {
@@ -104,6 +105,7 @@ type ArtistWithStatsRow = {
   artist_rating: number | null;
   artist_play_count: number | null;
   artist_last_played: string | number | null;
+  artist_starred: number | null;
 };
 
 class MBNDSynchronizer {
@@ -410,7 +412,8 @@ class MBNDSynchronizer {
           console.log(`processing track: ${track.filePath}`);
         }
 
-        const hasExistingAnnotation = foundTrack.annotation_play_count !== null || foundTrack.annotation_rating !== null;
+        // starred is never null in an existing annotation, unlike play_count and rating
+        const hasExistingAnnotation = foundTrack.annotation_starred !== null;
 
         const annotation = {
           play_count: foundTrack.annotation_play_count || 0,
@@ -493,7 +496,8 @@ class MBNDSynchronizer {
         MAX(ta.play_date) AS tracks_last_played,
         MAX(aa.rating) AS album_rating,
         MAX(aa.play_count) AS album_play_count,
-        MAX(aa.play_date) AS album_last_played
+        MAX(aa.play_date) AS album_last_played,
+        MAX(aa.starred) AS album_starred
       FROM album a
       INNER JOIN media_file mf ON mf.album_id = a.id
       LEFT JOIN annotation ta ON (
@@ -545,7 +549,7 @@ class MBNDSynchronizer {
       for (const albumData of albumsData) {
         progressBar?.increment();
 
-        const needsCreate = albumData.album_play_count === null && albumData.album_rating === null;
+        const needsCreate = albumData.album_starred === null;
 
         const update: AnnotationUpdate = {};
         const currentPlayCount = albumData.album_play_count || 0;
@@ -641,7 +645,8 @@ class MBNDSynchronizer {
         MAX(ta.play_date) AS tracks_last_played,
         MAX(aa.rating) AS artist_rating,
         MAX(aa.play_count) AS artist_play_count,
-        MAX(aa.play_date) AS artist_last_played
+        MAX(aa.play_date) AS artist_last_played,
+        MAX(aa.starred) AS artist_starred
       FROM artist ar
       ${joinClause}
       ${annotationJoin}
@@ -689,7 +694,7 @@ class MBNDSynchronizer {
       for (const artistData of artistsData) {
         progressBar?.increment();
 
-        const needsCreate = artistData.artist_play_count === null && artistData.artist_rating === null;
+        const needsCreate = artistData.artist_starred === null;
 
         const update: AnnotationUpdate = {};
         const currentPlayCount = artistData.artist_play_count || 0;
