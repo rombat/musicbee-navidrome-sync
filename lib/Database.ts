@@ -164,6 +164,11 @@ class Database {
   }
 
   async executeTransaction(callback: () => void | Promise<void>): Promise<void> {
+    if (this.db.isTransaction) {
+      // No BEGIN nor COMMIT here: the caller which opened the transaction will commit these writes too
+      await callback();
+      return;
+    }
     this.db.exec('BEGIN TRANSACTION');
     try {
       await callback();

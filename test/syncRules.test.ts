@@ -125,16 +125,34 @@ describe('sync rules on a real database', () => {
       assert.deepStrictEqual(dbFiles(), ['navidrome.db']);
     });
 
+    const interruptedSync = (moment: string) => {
+      const script = path.join(import.meta.dirname, 'fixtures/interruptedSync.ts');
+      return spawnSync(process.execPath, [...process.execArgv, script, moment], { encoding: 'utf8', timeout: 30_000 });
+    };
+
+    it('should not add play counts twice when a killed --first sync is run again', async () => {
+      addTrack('t1');
+      execute("INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('oldest', 't1', 'media_file', 5)");
+      const tracks = [{ id: 't1', playCount: 3 }];
+      writeCsv(tracks);
+
+      interruptedSync('killed after writing the tracks');
+      await assert.rejects(fullSync(tracks, { first: true }), /holds changes missing from the DB file/);
+
+      // As told by the error: start again from the backup
+      fs.rmSync('navidrome.db-journal');
+      fs.copyFileSync(path.join('backups', fs.readdirSync('backups')[0]), 'navidrome.db');
+      await fullSync(tracks, { first: true });
+      assert.strictEqual(select("SELECT play_count FROM annotation WHERE item_id = 't1'")[0].play_count, 8);
+    });
+
     for (const moment of ['after writing the tracks', 'just after the end']) {
       it(`should restore the backup and say so when interrupted ${moment}`, () => {
         addTrack('t1');
         writeCsv([{ id: 't1', playCount: 1 }]);
         const original = fs.readFileSync('navidrome.db');
 
-        const script = path.join(import.meta.dirname, 'fixtures/interruptedSync.ts');
-        const { status, stdout, stderr } = spawnSync(process.execPath, [...process.execArgv, script, moment], {
-          encoding: 'utf8'
-        });
+        const { status, stdout, stderr } = interruptedSync(moment);
 
         assert.strictEqual(status, 1, stderr);
         assert.strictEqual(stdout.match(/DB has been restored from \S+_backup\.db: nothing has been synced/g)?.length, 1, stdout);

@@ -248,21 +248,24 @@ class MBNDSynchronizer {
       this.database.checkIntegrity();
       this.user = this.getUser();
 
-      switch (action) {
-        case 'fullSync':
-          await this.fullSync();
-          break;
-        case 'albumsSync':
-          await this.albumsSync();
-          break;
-        case 'artistsSync':
-          await this.artistsSync();
-          break;
-      }
+      // All or nothing: running --first again after a partial sync would add the play counts twice
+      await this.database.executeTransaction(async () => {
+        switch (action) {
+          case 'fullSync':
+            await this.fullSync();
+            break;
+          case 'albumsSync':
+            await this.albumsSync();
+            break;
+          case 'artistsSync':
+            await this.artistsSync();
+            break;
+        }
 
-      for (const itemType of ['media_file', 'album', 'artist'] as const) {
-        this.database.updateAverageRating(itemType);
-      }
+        for (const itemType of ['media_file', 'album', 'artist'] as const) {
+          this.database.updateAverageRating(itemType);
+        }
+      });
 
       this.database.close();
       console.log(`${action} completed successfully in ${dayjs().diff(this.start, 'second')}s`);
