@@ -32,7 +32,7 @@ describe('sync rules on a real database', () => {
 
   const addTrack = (id: string, { file = id, folder = 'Artist/Album', missing = 0 } = {}) =>
     execute(
-      `INSERT INTO media_file VALUES ('${id}', '${folder}/${file}.mp3', '${file}', 'Album', 'al1', 'ar1', 'Artist', 'ar1', ${missing})`,
+      `INSERT INTO media_file VALUES ('${id}', '${folder}/${file}.mp3', '${file}', 'Album', 'al1', 'ar1', 'Artist', 'ar1', ${missing}, 0)`,
       `INSERT INTO media_file_artists VALUES ('${id}', 'ar1', 'artist')`
     );
 
@@ -59,16 +59,16 @@ describe('sync rules on a real database', () => {
     process.chdir(tmpDir); // backups are created in the working directory
     execute(
       'CREATE TABLE user (id TEXT, user_name TEXT, created_at INTEGER)',
-      'CREATE TABLE album (id TEXT, name TEXT)',
-      'CREATE TABLE artist (id TEXT, name TEXT)',
+      'CREATE TABLE album (id TEXT, name TEXT, average_rating REAL NOT NULL DEFAULT 0)',
+      'CREATE TABLE artist (id TEXT, name TEXT, average_rating REAL NOT NULL DEFAULT 0)',
       `CREATE TABLE media_file (id TEXT, path TEXT, title TEXT, album TEXT, album_id TEXT, artist_id TEXT, album_artist TEXT,
-        album_artist_id TEXT, missing BOOLEAN DEFAULT FALSE NOT NULL)`,
+        album_artist_id TEXT, missing BOOLEAN DEFAULT FALSE NOT NULL, average_rating REAL NOT NULL DEFAULT 0)`,
       'CREATE TABLE media_file_artists (media_file_id TEXT, artist_id TEXT, role TEXT)',
       `CREATE TABLE annotation (user_id TEXT, item_id TEXT, item_type TEXT, play_count INTEGER DEFAULT 0, rating INTEGER DEFAULT 0,
         starred BOOL DEFAULT FALSE NOT NULL, play_date INTEGER, starred_at INTEGER, UNIQUE (user_id, item_id, item_type))`,
       "INSERT INTO user VALUES ('newest', 'other', 2000), ('oldest', 'me', 1000)",
-      "INSERT INTO album VALUES ('al1', 'Album')",
-      "INSERT INTO artist VALUES ('ar1', 'Artist')"
+      "INSERT INTO album VALUES ('al1', 'Album', 0)",
+      "INSERT INTO artist VALUES ('ar1', 'Artist', 0)"
     );
   });
 
@@ -128,6 +128,27 @@ describe('sync rules on a real database', () => {
       { item_id: 'moved-new', play_count: 7 },
       { item_id: 'moved-old', play_count: 7 }
     ]);
+  });
+
+  it('should refresh average ratings with the ratings of all users', async () => {
+    addTrack('rated');
+    addTrack('unrated');
+    execute(
+      "UPDATE media_file SET average_rating = 2 WHERE id = 'unrated'",
+      `INSERT INTO annotation (user_id, item_id, item_type, rating) VALUES
+        ('newest', 'rated', 'media_file', 2), ('newest', 'unrated', 'media_file', 0), ('newest', 'al1', 'album', 4)`
+    );
+
+    await fullSync([{ id: 'rated', rating: 100 }]);
+
+    assert.deepStrictEqual(
+      select('SELECT id, average_rating FROM media_file UNION SELECT id, average_rating FROM album ORDER BY id'),
+      [
+        { id: 'al1', average_rating: 4 },
+        { id: 'rated', average_rating: 3.5 },
+        { id: 'unrated', average_rating: 0 }
+      ]
+    );
   });
 
   describe('last played dates', () => {

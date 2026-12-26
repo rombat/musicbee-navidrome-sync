@@ -109,6 +109,31 @@ class Database {
     return 'missing' in this.getTableSchema('media_file');
   }
 
+  /**
+   * Refresh the average of all users' ratings, which Navidrome only computes when a rating goes through its own API
+   */
+  updateAverageRating(itemType: AnnotationItemType): void {
+    if (!('average_rating' in this.getTableSchema(itemType))) {
+      return;
+    }
+    this.db
+      .prepare(
+        `
+        UPDATE ${itemType}
+        SET average_rating = computed.average
+        FROM (
+          SELECT item.id, COALESCE(ROUND(AVG(a.rating), 2), 0) AS average
+          FROM ${itemType} item
+          LEFT JOIN annotation a ON (a.item_id = item.id AND a.item_type = ? AND a.rating > 0)
+          GROUP BY item.id
+        ) computed
+        WHERE computed.id = ${itemType}.id
+        AND ${itemType}.average_rating <> computed.average
+      `
+      )
+      .run(itemType);
+  }
+
   query<T = Record<string, unknown>>(sql: string, params: SQLInputValue[] = []): T[] {
     return this.db.prepare(sql).all(...params) as T[];
   }

@@ -93,6 +93,7 @@ All commands have these options available:
   - For albums, if more than half of the album tracks are rated (its rating will be the average of available tracks ratings)
   - For artists, same as album, will be applied only to artists with more than 1 track
 - Files flagged as missing in Navidrome are ignored
+- Navidrome average ratings (all users) are refreshed at the end of every command
 - **Cross-version compatibility**: Automatically detects and works with both old and new Navidrome database schemas
 - Tested with the following versions :
   - MusicBee:

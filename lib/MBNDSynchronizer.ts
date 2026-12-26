@@ -240,6 +240,10 @@ class MBNDSynchronizer {
           break;
       }
 
+      for (const itemType of ['media_file', 'album', 'artist'] as const) {
+        this.database.updateAverageRating(itemType);
+      }
+
       this.database.close();
       console.log(`${action} completed successfully in ${dayjs().diff(this.start, 'second')}s`);
     } catch (e) {
