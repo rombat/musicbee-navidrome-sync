@@ -324,6 +324,7 @@ class MBNDSynchronizer {
 
     await csv2json({
       delimiter: 'auto',
+      needEmitAll: false, // csvtojson keeps every row in memory otherwise
       colParser
     })
       .preFileLine((fileLineString: string, lineIdx: number) => {
