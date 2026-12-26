@@ -236,6 +236,8 @@ class MBNDSynchronizer {
 
     try {
       this.database = dbManager.init(this.paths.dbFilePath as string);
+      console.log('Checking DB integrity...');
+      this.database.checkIntegrity();
       this.user = this.getUser();
 
       switch (action) {

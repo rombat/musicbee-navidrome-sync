@@ -87,6 +87,7 @@ All commands have these options available:
 
 - This is a **one way sync** only, from MusicBee to Navidrome. Can't do the other way.
 - A backup of your Navidrome DB is created in a newly created `backups` folder everytime you run a command. It is restored if the command fails or is interrupted with Ctrl+C. If MBNDS is killed (closed window, crash...), start again from this backup or from a new copy of your DB
+- The integrity of your Navidrome DB is checked before every command, which stops without changing anything if the DB is corrupt
 - Updates are only applied when they are more favorable. ex: MusicBee rating > Navidrome rating (unless `--force-ratings` option is used), MusicBee play date > Navidrome play date...
 - Ratings are updated on certain conditions:
   - For tracks: if MusicBee rating is greater than Navidrome rating

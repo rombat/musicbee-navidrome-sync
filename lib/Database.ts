@@ -61,6 +61,21 @@ class Database {
     this.db.exec('PRAGMA cache_size=-100000;'); // 100Mb
   }
 
+  /**
+   * Refuse a corrupt file: a sync could succeed on it and spread the damage to Navidrome
+   */
+  checkIntegrity(): void {
+    // Not damage: some Navidrome migrations left values breaking the rules of their column, like NULL
+    const isColumnRule = /^(NULL|NUMERIC|TEXT|non-\w+) value in |^CHECK constraint failed in /;
+    // No limit (highest value accepted): such messages could hide real damage
+    const messages = this.db.prepare('PRAGMA quick_check(2147483647)').iterate() as Iterable<{ quick_check: string }>;
+    for (const { quick_check: message } of messages) {
+      if (message !== 'ok' && !isColumnRule.test(message)) {
+        throw new Error(`The database is corrupt, nothing has been synced: ${message.split('\n', 2).join(' ')}`);
+      }
+    }
+  }
+
   tableExists(tableName: string): boolean {
     const result = this.db
       .prepare(

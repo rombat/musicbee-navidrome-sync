@@ -112,6 +112,43 @@ describe('sync rules on a real database', () => {
     });
   });
 
+  for (const table of ['user', 'album']) {
+    it(`should refuse to sync a database whose ${table} table is corrupt`, async () => {
+      addTrack('t1');
+      const [{ rootpage }] = select(`SELECT rootpage FROM sqlite_master WHERE name = '${table}'`);
+      const damaged = fs.readFileSync('navidrome.db');
+      damaged.fill(0xff, (Number(rootpage) - 1) * 4096, Number(rootpage) * 4096);
+      fs.writeFileSync('navidrome.db', damaged);
+
+      await assert.rejects(fullSync([{ id: 't1', playCount: 1 }]), /database is corrupt/);
+
+      assert.ok(fs.readFileSync('navidrome.db').equals(damaged), 'the file should be left as it was');
+    });
+  }
+
+  describe('values breaking the rule of their column', () => {
+    beforeEach(() => {
+      addTrack('t1');
+      // As some Navidrome migrations do: the column becomes NOT NULL whatever its values
+      execute(
+        'ALTER TABLE artist ADD COLUMN created_at INTEGER',
+        'PRAGMA writable_schema = ON',
+        "UPDATE sqlite_master SET sql = replace(sql, 'created_at INTEGER', 'created_at INTEGER NOT NULL') WHERE name = 'artist'"
+      );
+      assert.deepStrictEqual(select('PRAGMA quick_check'), [{ quick_check: 'NULL value in artist.created_at' }]);
+    });
+
+    it('should not prevent a sync', async () => {
+      await fullSync([{ id: 't1', playCount: 1 }]);
+      assert.strictEqual(select("SELECT play_count FROM annotation WHERE item_id = 't1'")[0].play_count, 1);
+    });
+
+    it('should not hide a corrupt table', async () => {
+      execute('CREATE VIRTUAL TABLE search USING fts5(title)', "INSERT INTO search VALUES ('t1')", 'DELETE FROM search_data');
+      await assert.rejects(fullSync([{ id: 't1', playCount: 1 }]), /database is corrupt/);
+    });
+  });
+
   it('should use the oldest user by default', async () => {
     addTrack('t1');
     await fullSync([{ id: 't1', playCount: 1 }]);
