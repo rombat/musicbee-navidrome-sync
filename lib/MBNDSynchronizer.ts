@@ -13,7 +13,7 @@ dayjs.extend(customParseFormat);
 import packageJson from '../package.json' with { type: 'json' };
 import type { AnnotationUpdate, Database } from './Database.js';
 import * as dbManager from './Database.js';
-import { findBestMatch, isDateAfter } from './helpers.js';
+import { findBestMatch, getMatchScore, isDateAfter } from './helpers.js';
 
 export type RawSyncOptions = {
   first?: boolean;
@@ -73,11 +73,13 @@ type FoundTrackRow = {
   artist_id: string;
   album_artist: string;
   album_artist_id: string;
+  missing: number;
   annotation_play_count: number | null;
   annotation_play_date: string | number | null;
   annotation_rating: number | null;
   annotation_starred: number | null;
   annotation_starred_at: string | number | null;
+  annotation_rated_at: string | number | null;
 };
 
 type AlbumWithStatsRow = {
@@ -91,6 +93,8 @@ type AlbumWithStatsRow = {
   album_rating: number | null;
   album_play_count: number | null;
   album_last_played: string | number | null;
+  album_starred: number | null;
+  album_rated_at: string | number | null;
 };
 
 type ArtistWithStatsRow = {
@@ -104,6 +108,8 @@ type ArtistWithStatsRow = {
   artist_rating: number | null;
   artist_play_count: number | null;
   artist_last_played: string | number | null;
+  artist_starred: number | null;
+  artist_rated_at: string | number | null;
 };
 
 class MBNDSynchronizer {
@@ -142,14 +148,18 @@ class MBNDSynchronizer {
       verbose: !!options.verbose
     };
 
-    process.on('SIGINT', () => this.restoreDbFile());
-    process.on('SIGTERM', () => this.restoreDbFile());
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => {
+        this.restoreDbFile();
+        process.exit(1);
+      });
+    }
 
     this.start = dayjs();
   }
 
   /**
-   * check/set files paths, backup DB file, connect to it and get navidrome user
+   * check/set files paths and backup DB file
    */
   initiate(action: string): void {
     const { options, paths } = this;
@@ -175,10 +185,16 @@ class MBNDSynchronizer {
       );
     }
 
-    this.backupDbFile();
+    // SQLite would apply these changes to the DB, even if they come from an older copy of it
+    for (const pendingFile of [`${paths.dbFilePath}-wal`, `${paths.dbFilePath}-journal`]) {
+      if (fs.existsSync(pendingFile) && fs.statSync(pendingFile).size > 0) {
+        throw new Error(
+          `${pendingFile} holds changes missing from the DB file. Start again from a backup, or from a new copy of the Navidrome DB made after stopping Navidrome properly (or with the .backup command of sqlite3), without any -wal or -journal file next to it`
+        );
+      }
+    }
 
-    this.database = dbManager.init(paths.dbFilePath);
-    this.user = this.getUser();
+    this.backupDbFile();
   }
 
   getUser(): NavidromeUser {
@@ -187,7 +203,7 @@ class MBNDSynchronizer {
     const user = (
       options.user
         ? database.prepare('SELECT id, user_name FROM user WHERE user_name = ?').get(options.user)
-        : database.prepare('SELECT id, user_name FROM user LIMIT 1').get()
+        : database.prepare('SELECT id, user_name FROM user ORDER BY created_at LIMIT 1').get()
     ) as NavidromeUser | undefined;
 
     if (!user) {
@@ -215,27 +231,41 @@ class MBNDSynchronizer {
     if (!paths.backupFilePath || !paths.dbFilePath) {
       throw new Error('Backup or DB file path not set');
     }
-    fs.copyFileSync(paths.backupFilePath, paths.dbFilePath);
+    // Closed first: closing rolls back a transaction in progress, which must not be written over the restored file
     try {
       this.database.close();
     } catch (_e) {}
+    fs.copyFileSync(paths.backupFilePath, paths.dbFilePath);
+    console.log(`DB has been restored from ${paths.backupFilePath}: nothing has been synced`);
   }
 
   async run(action: string): Promise<void> {
     this.initiate(action);
 
     try {
-      switch (action) {
-        case 'fullSync':
-          await this.fullSync();
-          break;
-        case 'albumsSync':
-          await this.albumsSync();
-          break;
-        case 'artistsSync':
-          await this.artistsSync();
-          break;
-      }
+      this.database = dbManager.init(this.paths.dbFilePath as string);
+      console.log('Checking DB integrity...');
+      this.database.checkIntegrity();
+      this.user = this.getUser();
+
+      // All or nothing: running --first again after a partial sync would add the play counts twice
+      await this.database.executeTransaction(async () => {
+        switch (action) {
+          case 'fullSync':
+            await this.fullSync();
+            break;
+          case 'albumsSync':
+            await this.albumsSync();
+            break;
+          case 'artistsSync':
+            await this.artistsSync();
+            break;
+        }
+
+        for (const itemType of ['media_file', 'album', 'artist'] as const) {
+          this.database.updateAverageRating(itemType);
+        }
+      });
 
       this.database.close();
       console.log(`${action} completed successfully in ${dayjs().diff(this.start, 'second')}s`);
@@ -251,15 +281,39 @@ class MBNDSynchronizer {
   }
 
   /**
+   * MusicBee exports local dates, or a text without any digit ("Unknown") for tracks never played
+   */
+  parseLastPlayed(item: string): Dayjs | null {
+    const { datetimeFormat } = this.options;
+    if (!/\d/.test(item)) {
+      return null;
+    }
+    // Validated as UTC: a strict local parsing rejects the hour skipped by daylight saving time
+    if (!dayjs.utc(item, datetimeFormat, true).isValid()) {
+      throw new Error(
+        `Last Played date "${item}" does not match the datetime format "${datetimeFormat}". Please use --datetime-format`
+      );
+    }
+    return dayjs(item, datetimeFormat).utc();
+  }
+
+  /**
    * Unified CSV processing function that can either count or process tracks
    */
-  async processCsv(mode: 'count' | 'process', onTrack: ((track: CsvTrack) => void) | null = null): Promise<number> {
+  async processCsv(
+    mode: 'count' | 'process',
+    onTrack: ((track: CsvTrack) => void) | null = null,
+    onMalformedRow: ((lineNumber: number, content: string) => void) | null = null
+  ): Promise<number> {
     const { options: syncOptions, paths } = this;
     let headerProcessed = false;
     let processedCount = 0;
+    let columnCount = 0;
 
-    const colParser: Record<string, string | ((item: string) => unknown)> = {
-      playCount: 'number',
+    const colParser: Record<string, string | ((item: string, header: string, track: unknown, cells: string[]) => unknown)> = {
+      // Stays a text when the row is malformed: cut short, or shifted by a delimiter inside a value without quotes
+      playCount: (item, _header, _track, cells) =>
+        cells.length === columnCount && /^\d*$/.test(item.trim()) ? Number(item) : item,
       rating: (item: string) => {
         let rating = Number.parseInt(item, 10);
         if (!rating) {
@@ -270,8 +324,6 @@ class MBNDSynchronizer {
         }
         return rating;
       },
-      lastPlayed: (item: string) =>
-        dayjs(item, syncOptions.datetimeFormat).isValid() ? dayjs(item, syncOptions.datetimeFormat).utc() : null,
       love: (item: string) => (item?.trim() ? 1 : 0)
     };
 
@@ -281,7 +333,6 @@ class MBNDSynchronizer {
       }
 
       colParser.albumRating = 'number';
-      colParser.playCount = 'number';
       colParser.skipCount = 'number';
       colParser.dateAdded = (item: string) =>
         dayjs(item, syncOptions.datetimeFormat).isValid() ? dayjs(item, syncOptions.datetimeFormat).utc() : null;
@@ -291,6 +342,7 @@ class MBNDSynchronizer {
 
     await csv2json({
       delimiter: 'auto',
+      needEmitAll: false, // csvtojson keeps every row in memory otherwise
       colParser
     })
       .preFileLine((fileLineString: string, lineIdx: number) => {
@@ -305,7 +357,22 @@ class MBNDSynchronizer {
         }
         return fileLineString;
       })
-      .subscribe((track: CsvTrack) => {
+      .on('header', (headers: string[]) => {
+        columnCount = headers.length;
+      })
+      .subscribe((track: CsvTrack, index: number) => {
+        if (!Number.isInteger(track.playCount)) {
+          // After the header, and counted from 1. Approximate: csvtojson skips blank lines
+          onMalformedRow?.(index + 2, Object.values(track).join(';'));
+          return;
+        }
+        // Not in colParser: the date of a malformed row must not stop the sync
+        track.lastPlayed = this.parseLastPlayed(track.lastPlayed as unknown as string);
+
+        if (mode === 'count') {
+          onTrack?.(track); // every track, even never played
+        }
+
         const trackEligible = !!track.playCount || !!track.rating || !!track.lastPlayed || !!track.love;
         if (!trackEligible) {
           return;
@@ -324,14 +391,79 @@ class MBNDSynchronizer {
     return processedCount;
   }
 
+  private getMissingFilter(): string {
+    return this.database.hasMissingColumn() ? 'AND mf.missing = 0' : '';
+  }
+
   async fullSync(): Promise<void> {
     const { options, user, database, paths } = this;
 
     let trackUpdatedCount = 0;
     let notFoundTracksCount = 0;
     const notFoundTracks: string[] = [];
+    let malformedRowsCount = 0;
 
-    const totalEligibleTracks = await this.processCsv('count');
+    // Missing files stay candidates, after the present ones: their plays must not go to another file with the same name
+    const missingColumn = database.hasMissingColumn() ? 'mf.missing' : '0';
+    const hasRatedAt = database.hasRatedAtColumn();
+    const findTrack = (track: CsvTrack): FoundTrackRow | undefined => {
+      const foundTracks = database.query<FoundTrackRow>(
+        `
+          SELECT
+            mf.id,
+            mf.path,
+            mf.title,
+            mf.album,
+            mf.album_id,
+            mf.artist_id,
+            mf.album_artist,
+            mf.album_artist_id,
+            ${missingColumn} as missing,
+            a.play_count as annotation_play_count,
+            a.play_date as annotation_play_date,
+            a.rating as annotation_rating,
+            a.starred as annotation_starred,
+            a.starred_at as annotation_starred_at,
+            ${hasRatedAt ? 'a.rated_at' : 'NULL'} as annotation_rated_at
+          FROM media_file mf
+          LEFT JOIN annotation a ON (
+            a.item_id = mf.id
+            AND a.item_type = 'media_file'
+            AND a.user_id = ?
+          )
+          WHERE mf.title = ?
+          ORDER BY missing
+        `,
+        [user.id, track.title]
+      );
+      // The closest file wins whatever its case: the exact case only settles a draw
+      const closest = findBestMatch(track, foundTracks, true);
+      const exactCase = findBestMatch(track, foundTracks);
+      const isDraw = closest && exactCase && getMatchScore(track, exactCase) === getMatchScore(track, closest);
+      return isDraw && !exactCase.missing ? exactCase : closest;
+    };
+
+    // The only MusicBee track used for each Navidrome file: the closest one, then the most played
+    const bestTracks = new Map<string, { score: number; playCount: number }>();
+    const onTrack = (track: CsvTrack) => {
+      const file = findTrack(track);
+      if (!file) {
+        return;
+      }
+      const { playCount } = track;
+      const score = getMatchScore(track, file);
+      const best = bestTracks.get(file.id);
+      if (!best || score > best.score || (score === best.score && playCount > best.playCount)) {
+        bestTracks.set(file.id, { score, playCount });
+      }
+    };
+    const onMalformedRow = (lineNumber: number, content: string) => {
+      malformedRowsCount++;
+      if (options.verbose) {
+        console.error(`malformed CSV row ignored around line ${lineNumber}: ${content}`);
+      }
+    };
+    const totalEligibleTracks = await this.processCsv('count', onTrack, onMalformedRow);
     console.log(`${paths.csvFilePath} parsed successfully, ${totalEligibleTracks} potential tracks to be updated`);
 
     console.log('Processing tracks...');
@@ -349,76 +481,63 @@ class MBNDSynchronizer {
       await this.processCsv('process', (track: CsvTrack) => {
         progressBar?.increment();
 
-        const foundTracks = database.query<FoundTrackRow>(
-          `
-          SELECT
-            mf.id,
-            mf.path,
-            mf.title,
-            mf.album,
-            mf.album_id,
-            mf.artist_id,
-            mf.album_artist,
-            mf.album_artist_id,
-            a.play_count as annotation_play_count,
-            a.play_date as annotation_play_date,
-            a.rating as annotation_rating,
-            a.starred as annotation_starred,
-            a.starred_at as annotation_starred_at
-          FROM media_file mf
-          LEFT JOIN annotation a ON (
-            a.item_id = mf.id
-            AND a.item_type = 'media_file'
-            AND a.user_id = ?
-          )
-          WHERE mf.title = ?
-          AND mf.path LIKE ?
-        `,
-          [user.id, track.title, `%${track.filename}`]
-        );
-        const foundTrack = findBestMatch(track, foundTracks);
+        const foundTrack = findTrack(track);
 
-        if (!foundTrack) {
+        const best = foundTrack && bestTracks.get(foundTrack.id);
+
+        if (
+          !foundTrack ||
+          foundTrack.missing ||
+          best?.score !== getMatchScore(track, foundTrack) ||
+          best.playCount !== track.playCount
+        ) {
           notFoundTracksCount++;
           if (options.exportNotFound) {
             const separator = track.filePath.includes('\\') ? '\\' : '/';
             notFoundTracks.push(`${track.filePath}${separator}${track.filename}`);
           }
           if (options.verbose) {
-            console.error(`track not found. path: ${track.filePath} | filename: ${track.filename}`);
+            const reason = foundTrack && !foundTrack.missing ? ' | its Navidrome file is used by another MusicBee track' : '';
+            console.error(`track not found. path: ${track.filePath} | filename: ${track.filename}${reason}`);
           }
           return;
         }
+        bestTracks.delete(foundTrack.id); // the same track twice in MusicBee: --first would add both play counts
 
         if (options.verbose) {
           console.log(`processing track: ${track.filePath}`);
         }
 
-        const hasExistingAnnotation = foundTrack.annotation_play_count !== null || foundTrack.annotation_rating !== null;
+        // starred is never null in an existing annotation, unlike play_count and rating
+        const hasExistingAnnotation = foundTrack.annotation_starred !== null;
 
         const annotation = {
           play_count: foundTrack.annotation_play_count || 0,
           play_date: foundTrack.annotation_play_date,
           rating: foundTrack.annotation_rating || 0,
           starred: foundTrack.annotation_starred || 0,
-          starred_at: foundTrack.annotation_starred_at
+          starred_at: foundTrack.annotation_starred_at,
+          rated_at: foundTrack.annotation_rated_at
         };
 
         const update: AnnotationUpdate = {};
+        // MusicBee does not export when a track was rated or loved: its last play is a close enough date
         if (track.rating !== annotation.rating && (options.forceRatings || track.rating > annotation.rating)) {
           update.rating = track.rating;
+          if (hasRatedAt && isDateAfter(track.lastPlayed, annotation.rated_at)) {
+            update.rated_at = track.lastPlayed;
+          }
         }
         if (track.love > annotation.starred) {
           update.starred = track.love;
-          update.starred_at = track.lastPlayed || null;
+          if (isDateAfter(track.lastPlayed, annotation.starred_at)) {
+            update.starred_at = track.lastPlayed;
+          }
         }
-        if (track.playCount !== annotation.play_count) {
-          if (track.playCount > annotation.play_count) {
-            update.play_count = track.playCount;
-          }
-          if (options.first && annotation.play_count + track.playCount > annotation.play_count) {
-            update.play_count = annotation.play_count + track.playCount;
-          }
+        if (options.first && track.playCount) {
+          update.play_count = annotation.play_count + track.playCount;
+        } else if (track.playCount > annotation.play_count) {
+          update.play_count = track.playCount;
         }
 
         if (isDateAfter(track.lastPlayed, annotation.play_date)) {
@@ -445,6 +564,11 @@ class MBNDSynchronizer {
 
     progressBar?.stop();
     console.log(`${trackUpdatedCount} tracks updated`);
+
+    if (malformedRowsCount > 0) {
+      const hint = options.verbose ? '' : ' (use --verbose to see them)';
+      console.warn(`${malformedRowsCount} malformed CSV rows ignored${hint}`);
+    }
 
     if (notFoundTracksCount > 0) {
       console.warn(`${notFoundTracksCount} tracks not found`);
@@ -480,9 +604,11 @@ class MBNDSynchronizer {
         MAX(ta.play_date) AS tracks_last_played,
         MAX(aa.rating) AS album_rating,
         MAX(aa.play_count) AS album_play_count,
-        MAX(aa.play_date) AS album_last_played
+        MAX(aa.play_date) AS album_last_played,
+        MAX(aa.starred) AS album_starred,
+        ${database.hasRatedAtColumn() ? 'MAX(aa.rated_at)' : 'NULL'} AS album_rated_at
       FROM album a
-      INNER JOIN media_file mf ON mf.album_id = a.id
+      INNER JOIN media_file mf ON (mf.album_id = a.id ${this.getMissingFilter()})
       LEFT JOIN annotation ta ON (
         ta.item_id = mf.id
         AND ta.item_type = 'media_file'
@@ -527,12 +653,13 @@ class MBNDSynchronizer {
     progressBar?.start(albumsData.length, 0);
 
     let albumUpdatedCount = 0;
+    const hasRatedAt = database.hasRatedAtColumn();
 
     await this.database.executeTransaction(() => {
       for (const albumData of albumsData) {
         progressBar?.increment();
 
-        const needsCreate = albumData.album_play_count === null && albumData.album_rating === null;
+        const needsCreate = albumData.album_starred === null;
 
         const update: AnnotationUpdate = {};
         const currentPlayCount = albumData.album_play_count || 0;
@@ -547,6 +674,9 @@ class MBNDSynchronizer {
           const newRating = Math.round(albumData.tracks_rating_sum / albumData.tracks_rated_count);
           if (newRating !== currentRating && (options.forceRatings || newRating > currentRating)) {
             update.rating = newRating;
+            if (hasRatedAt && isDateAfter(albumData.tracks_last_played, albumData.album_rated_at)) {
+              update.rated_at = albumData.tracks_last_played;
+            }
           }
         }
 
@@ -597,9 +727,11 @@ class MBNDSynchronizer {
       );
     }
 
+    const missingFilter = this.getMissingFilter();
     const { joinClause, countColumn, annotationJoin } = hasMediaFileArtists
       ? {
-          joinClause: `INNER JOIN media_file_artists mfa ON (mfa.artist_id = ar.id AND mfa.role = 'artist')`,
+          joinClause: `INNER JOIN media_file_artists mfa ON (mfa.artist_id = ar.id AND mfa.role = 'artist')
+            INNER JOIN media_file mf ON (mf.id = mfa.media_file_id ${missingFilter})`,
           countColumn: 'COUNT(mfa.media_file_id) AS total_tracks',
           annotationJoin: `LEFT JOIN annotation ta ON (
             ta.item_id = mfa.media_file_id
@@ -608,7 +740,7 @@ class MBNDSynchronizer {
           )`
         }
       : {
-          joinClause: 'INNER JOIN media_file mf ON mf.artist_id = ar.id',
+          joinClause: `INNER JOIN media_file mf ON (mf.artist_id = ar.id ${missingFilter})`,
           countColumn: 'COUNT(mf.id) AS total_tracks',
           annotationJoin: `LEFT JOIN annotation ta ON (
             ta.item_id = mf.id
@@ -628,7 +760,9 @@ class MBNDSynchronizer {
         MAX(ta.play_date) AS tracks_last_played,
         MAX(aa.rating) AS artist_rating,
         MAX(aa.play_count) AS artist_play_count,
-        MAX(aa.play_date) AS artist_last_played
+        MAX(aa.play_date) AS artist_last_played,
+        MAX(aa.starred) AS artist_starred,
+        ${database.hasRatedAtColumn() ? 'MAX(aa.rated_at)' : 'NULL'} AS artist_rated_at
       FROM artist ar
       ${joinClause}
       ${annotationJoin}
@@ -671,12 +805,13 @@ class MBNDSynchronizer {
     progressBar?.start(artistsData.length, 0);
 
     let artistUpdatedCount = 0;
+    const hasRatedAt = database.hasRatedAtColumn();
 
     await this.database.executeTransaction(() => {
       for (const artistData of artistsData) {
         progressBar?.increment();
 
-        const needsCreate = artistData.artist_play_count === null && artistData.artist_rating === null;
+        const needsCreate = artistData.artist_starred === null;
 
         const update: AnnotationUpdate = {};
         const currentPlayCount = artistData.artist_play_count || 0;
@@ -691,6 +826,9 @@ class MBNDSynchronizer {
           const newRating = Math.round(artistData.tracks_rating_sum / artistData.tracks_rated_count);
           if (newRating !== currentRating && (options.forceRatings || newRating > currentRating)) {
             update.rating = newRating;
+            if (hasRatedAt && isDateAfter(artistData.tracks_last_played, artistData.artist_rated_at)) {
+              update.rated_at = artistData.tracks_last_played;
+            }
           }
         }
 

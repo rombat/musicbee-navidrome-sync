@@ -21,17 +21,19 @@ const getSegments = (path: string): string[] => normalizePath(path).split('/');
  */
 const findBestMatch = <T extends WithPath>(
   mbTrack: MBTrackForMatch,
-  ndTracks: ReadonlyArray<T | null | undefined>
+  ndTracks: ReadonlyArray<T | null | undefined>,
+  ignoreCase = false
 ): T | undefined => {
-  const mbTrackSegments = getSegments(mbTrack.filePath).reverse();
-  mbTrackSegments.unshift(mbTrack.filename);
+  const fold = (text: string): string => (ignoreCase ? text.normalize('NFC').toLowerCase() : text);
+  const mbTrackSegments = getSegments(fold(mbTrack.filePath)).reverse();
+  mbTrackSegments.unshift(fold(mbTrack.filename));
   let bestMatch: T | undefined;
   let bestMatchScore = 0;
 
   ndTracks
     .filter((t): t is T => Boolean(t))
     .forEach(ndTrack => {
-      const ndTrackSegments = getSegments(ndTrack.path).reverse();
+      const ndTrackSegments = getSegments(fold(ndTrack.path)).reverse();
       let matchScore = 0;
 
       if (mbTrackSegments[0] !== ndTrackSegments[0]) {
@@ -51,6 +53,20 @@ const findBestMatch = <T extends WithPath>(
     });
 
   return bestMatch;
+};
+
+/**
+ * Number of folders a MusicBee track and a Navidrome track have in common, starting from the file
+ */
+const getMatchScore = (mbTrack: MBTrackForMatch, ndTrack: WithPath): number => {
+  const fold = (path: string): string[] => getSegments(path.normalize('NFC').toLowerCase()).reverse();
+  const mbFolders = fold(mbTrack.filePath);
+  const ndFolders = fold(ndTrack.path).slice(1);
+  let score = 0;
+  while (score < mbFolders.length && mbFolders[score] === ndFolders[score]) {
+    score++;
+  }
+  return score;
 };
 
 /**
@@ -74,4 +90,4 @@ const isDateAfter = (dateA: Dayjs | string | number | null | undefined, dateB: s
 };
 
 export type { MBTrackForMatch, WithPath };
-export { findBestMatch, isDateAfter };
+export { findBestMatch, getMatchScore, isDateAfter };

@@ -82,7 +82,9 @@ describe('MBNDSynchronizer', () => {
           }
         ]),
         upsertAnnotation: mock.fn(),
-        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb())
+        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false),
+        hasRatedAtColumn: mock.fn(() => false)
       };
 
       const internals = synchronizer as unknown as SynchronizerInternals;
@@ -94,13 +96,8 @@ describe('MBNDSynchronizer', () => {
       mock.method(
         synchronizer as unknown as SynchronizerInternals,
         'processCsv',
-        async (mode: string, onTrack?: (track: unknown) => void) => {
-          if (mode === 'count') {
-            return 1;
-          }
-          if (mode === 'process' && onTrack) {
-            onTrack(mockTrack);
-          }
+        async (_mode: string, onTrack?: (track: unknown) => void) => {
+          onTrack?.(mockTrack);
           return 1;
         }
       );
@@ -133,7 +130,9 @@ describe('MBNDSynchronizer', () => {
       const mockDatabase = {
         query: mock.fn(() => []), // no match -> not found
         upsertAnnotation: mock.fn(),
-        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb())
+        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false),
+        hasRatedAtColumn: mock.fn(() => false)
       };
 
       const writeFileSyncMock = mock.method(fs, 'writeFileSync', () => {});
@@ -187,7 +186,9 @@ describe('MBNDSynchronizer', () => {
       const mockDatabase = {
         query: mock.fn(() => mockAlbumData),
         upsertAnnotation: mock.fn(),
-        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb())
+        executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false),
+        hasRatedAtColumn: mock.fn(() => false)
       };
 
       (synchronizer as unknown as SynchronizerInternals).database = mockDatabase;
@@ -229,6 +230,8 @@ describe('MBNDSynchronizer', () => {
         query: mock.fn(() => mockArtistData),
         upsertAnnotation: mock.fn(),
         executeTransaction: mock.fn(async (cb: () => Promise<void>) => await cb()),
+        hasMissingColumn: mock.fn(() => false),
+        hasRatedAtColumn: mock.fn(() => false),
         hasMediaFileArtistsTable: mock.fn(() => false)
       };
 

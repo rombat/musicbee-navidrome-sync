@@ -633,6 +633,20 @@ describe('Database', () => {
       assert.strictEqual(results.length, 2);
     });
 
+    it('should rollback nested transactions with the one they are part of', async () => {
+      await assert.rejects(
+        database.executeTransaction(async () => {
+          await database.executeTransaction(() => {
+            database.prepare('INSERT INTO trans_test (val) VALUES (?)').run('nested');
+          });
+          throw new Error('Failure after the nested transaction');
+        }),
+        /Failure after the nested transaction/
+      );
+
+      assert.strictEqual(database.query('SELECT * FROM trans_test').length, 0);
+    });
+
     it('should rollback operations on failure', async () => {
       try {
         await database.executeTransaction(async () => {

@@ -22,6 +22,7 @@ export type AnnotationUpdate = {
   rating?: number;
   play_date?: Dayjs | string | number | null;
   starred_at?: Dayjs | string | number | null;
+  rated_at?: Dayjs | string | number | null;
   ann_id?: string;
 };
 
@@ -59,6 +60,21 @@ class Database {
     this.db.exec('PRAGMA synchronous=NORMAL;');
     this.db.exec('PRAGMA temp_store=MEMORY;');
     this.db.exec('PRAGMA cache_size=-100000;'); // 100Mb
+  }
+
+  /**
+   * Refuse a corrupt file: a sync could succeed on it and spread the damage to Navidrome
+   */
+  checkIntegrity(): void {
+    // Not damage: some Navidrome migrations left values breaking the rules of their column, like NULL
+    const isColumnRule = /^(NULL|NUMERIC|TEXT|non-\w+) value in |^CHECK constraint failed in /;
+    // No limit (highest value accepted): such messages could hide real damage
+    const messages = this.db.prepare('PRAGMA quick_check(2147483647)').iterate() as Iterable<{ quick_check: string }>;
+    for (const { quick_check: message } of messages) {
+      if (message !== 'ok' && !isColumnRule.test(message)) {
+        throw new Error(`The database is corrupt, nothing has been synced: ${message.split('\n', 2).join(' ')}`);
+      }
+    }
   }
 
   tableExists(tableName: string): boolean {
@@ -104,6 +120,41 @@ class Database {
     return this.tableExists('media_file_artists');
   }
 
+  // Recent Navidrome versions keep the rows of files they no longer find, flagged as missing
+  hasMissingColumn(): boolean {
+    return 'missing' in this.getTableSchema('media_file');
+  }
+
+  // Not in older Navidrome versions
+  hasRatedAtColumn(): boolean {
+    return 'rated_at' in this.getTableSchema('annotation');
+  }
+
+  /**
+   * Refresh the average of all users' ratings, which Navidrome only computes when a rating goes through its own API
+   */
+  updateAverageRating(itemType: AnnotationItemType): void {
+    if (!('average_rating' in this.getTableSchema(itemType))) {
+      return;
+    }
+    this.db
+      .prepare(
+        `
+        UPDATE ${itemType}
+        SET average_rating = computed.average
+        FROM (
+          SELECT item.id, COALESCE(ROUND(AVG(a.rating), 2), 0) AS average
+          FROM ${itemType} item
+          LEFT JOIN annotation a ON (a.item_id = item.id AND a.item_type = ? AND a.rating > 0)
+          GROUP BY item.id
+        ) computed
+        WHERE computed.id = ${itemType}.id
+        AND ${itemType}.average_rating <> computed.average
+      `
+      )
+      .run(itemType);
+  }
+
   query<T = Record<string, unknown>>(sql: string, params: SQLInputValue[] = []): T[] {
     return this.db.prepare(sql).all(...params) as T[];
   }
@@ -113,6 +164,11 @@ class Database {
   }
 
   async executeTransaction(callback: () => void | Promise<void>): Promise<void> {
+    if (this.db.isTransaction) {
+      // No BEGIN nor COMMIT here: the caller which opened the transaction will commit these writes too
+      await callback();
+      return;
+    }
     this.db.exec('BEGIN TRANSACTION');
     try {
       await callback();
@@ -139,6 +195,9 @@ class Database {
     }
     if (update.starred_at) {
       update.starred_at = this.toDbDate(update.starred_at);
+    }
+    if (update.rated_at) {
+      update.rated_at = this.toDbDate(update.rated_at);
     }
 
     if (needsCreate) {

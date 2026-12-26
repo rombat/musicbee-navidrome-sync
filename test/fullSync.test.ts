@@ -41,7 +41,7 @@ describe('fullSync on a real database', () => {
     it(`should keep the most recent dates with ${name}`, async () => {
       const setup = init('navidrome.db');
       for (const sql of [
-        'CREATE TABLE user (id TEXT, user_name TEXT)',
+        'CREATE TABLE user (id TEXT, user_name TEXT, created_at TEXT)',
         'CREATE TABLE album (id TEXT, name TEXT)',
         'CREATE TABLE artist (id TEXT, name TEXT)',
         `CREATE TABLE media_file (id TEXT, path TEXT, title TEXT, album TEXT, album_id TEXT, artist_id TEXT,
@@ -50,7 +50,7 @@ describe('fullSync on a real database', () => {
         `CREATE TABLE annotation (user_id TEXT, item_id TEXT, item_type TEXT, play_count INTEGER DEFAULT 0,
           rating INTEGER DEFAULT 0, starred BOOL DEFAULT FALSE, play_date ${columnType}, starred_at ${columnType},
           UNIQUE (user_id, item_id, item_type))`,
-        "INSERT INTO user VALUES ('u1', 'me')",
+        "INSERT INTO user VALUES ('u1', 'me', '2024-01-01 00:00:00')",
         "INSERT INTO album VALUES ('al1', 'Album')",
         "INSERT INTO artist VALUES ('ar1', 'Artist')"
       ]) {
