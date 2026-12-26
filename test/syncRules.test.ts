@@ -264,6 +264,15 @@ describe('sync rules on a real database', () => {
       assert.deepStrictEqual(plays(), { B: 3 });
     });
 
+    for (const others of [[], [trackOf('Other', 3)]]) {
+      it(`should prefer the closest file whatever its case, ${others.length ? 'with' : 'without'} the other one in MusicBee`, async () => {
+        addTrack('Other', { file: 'Intro', folder: 'Other/Live/CD1' });
+        addTrack('Abba', { file: 'Intro', folder: 'Abba/Live/CD1' });
+        await fullSync([trackOf('ABBA', 50), ...others]);
+        assert.deepStrictEqual(plays(), others.length ? { Abba: 50, Other: 3 } : { Abba: 50 });
+      });
+    }
+
     it('should update both when both are in Navidrome', async () => {
       addTrack('A', { file: 'Intro', folder: 'A/Live/CD1' });
       addTrack('B', { file: 'Intro', folder: 'B/Live/CD1' });

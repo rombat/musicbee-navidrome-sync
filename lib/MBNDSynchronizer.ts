@@ -419,11 +419,11 @@ class MBNDSynchronizer {
         `,
         [user.id, track.title]
       );
-      let foundTrack = findBestMatch(track, foundTracks);
-      if (!foundTrack || foundTrack.missing) {
-        foundTrack = findBestMatch(track, foundTracks, true);
-      }
-      return foundTrack;
+      // The closest file wins whatever its case: the exact case only settles a draw
+      const closest = findBestMatch(track, foundTracks, true);
+      const exactCase = findBestMatch(track, foundTracks);
+      const isDraw = closest && exactCase && getMatchScore(track, exactCase) === getMatchScore(track, closest);
+      return isDraw && !exactCase.missing ? exactCase : closest;
     };
 
     // Score of the closest MusicBee track for each Navidrome file
