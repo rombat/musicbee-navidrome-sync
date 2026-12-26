@@ -251,6 +251,23 @@ class MBNDSynchronizer {
   }
 
   /**
+   * MusicBee exports local dates, or a text without any digit ("Unknown") for tracks never played
+   */
+  parseLastPlayed(item: string): Dayjs | null {
+    const { datetimeFormat } = this.options;
+    if (!/\d/.test(item)) {
+      return null;
+    }
+    // Validated as UTC: a strict local parsing rejects the hour skipped by daylight saving time
+    if (!dayjs.utc(item, datetimeFormat, true).isValid()) {
+      throw new Error(
+        `Last Played date "${item}" does not match the datetime format "${datetimeFormat}". Please use --datetime-format`
+      );
+    }
+    return dayjs(item, datetimeFormat).utc();
+  }
+
+  /**
    * Unified CSV processing function that can either count or process tracks
    */
   async processCsv(mode: 'count' | 'process', onTrack: ((track: CsvTrack) => void) | null = null): Promise<number> {
@@ -270,8 +287,7 @@ class MBNDSynchronizer {
         }
         return rating;
       },
-      lastPlayed: (item: string) =>
-        dayjs(item, syncOptions.datetimeFormat).isValid() ? dayjs(item, syncOptions.datetimeFormat).utc() : null,
+      lastPlayed: (item: string) => this.parseLastPlayed(item),
       love: (item: string) => (item?.trim() ? 1 : 0)
     };
 

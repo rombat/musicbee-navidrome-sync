@@ -1,3 +1,5 @@
+process.env.TZ = 'Europe/Paris'; // a timezone with daylight saving time
+
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -79,6 +81,33 @@ describe('sync rules on a real database', () => {
     addTrack('t1');
     await fullSync([{ id: 't1', playCount: 1 }]);
     assert.deepStrictEqual(select('SELECT DISTINCT user_id FROM annotation'), [{ user_id: 'oldest' }]);
+  });
+
+  describe('last played dates', () => {
+    it('should stop without changing anything when a date does not match the format', async () => {
+      addTrack('t1');
+      addTrack('t2');
+      await assert.rejects(
+        fullSync([
+          { id: 't1', playCount: 1, lastPlayed: '06/07/2024 12:00' },
+          { id: 't2', playCount: 1, lastPlayed: '06/15/2024 12:00' }
+        ]),
+        /"06\/15\/2024 12:00" does not match the datetime format "DD\/MM\/YYYY HH:mm"/
+      );
+      assert.deepStrictEqual(select('SELECT * FROM annotation'), []);
+    });
+
+    it('should accept tracks never played and hours skipped by daylight saving time', async () => {
+      addTrack('t1');
+      addTrack('t2');
+      await fullSync([
+        { id: 't1', rating: 60, lastPlayed: 'Unknown' },
+        { id: 't2', playCount: 1, lastPlayed: '31/03/2024 02:30' }
+      ]);
+      const [t1, t2] = select("SELECT play_date FROM annotation WHERE item_type = 'media_file' ORDER BY item_id");
+      assert.strictEqual(t1.play_date, null);
+      assert.strictEqual(typeof t2.play_date, 'number');
+    });
   });
 
   describe('play counts', () => {
