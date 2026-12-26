@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { init } from '../lib/Database.js';
 import { MBNDSynchronizer, type RawSyncOptions } from '../lib/MBNDSynchronizer.js';
 
-type CsvTrack = { id: string; lastPlayed?: string; playCount?: number; rating?: number };
+type CsvTrack = { id: string; lastPlayed?: string; playCount?: number; rating?: number; love?: string };
 
 describe('sync rules on a real database', () => {
   const originalCwd = process.cwd();
@@ -38,8 +38,8 @@ describe('sync rules on a real database', () => {
 
   const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}) => {
     const rows = tracks.map(
-      ({ id, lastPlayed = 'Unknown', playCount = 0, rating = 0 }) =>
-        `M:\\Artist\\Album;${id}.mp3;Album;${id};${lastPlayed};${playCount};${rating};;0`
+      ({ id, lastPlayed = 'Unknown', playCount = 0, rating = 0, love = '' }) =>
+        `M:\\Artist\\Album;${id}.mp3;Album;${id};${lastPlayed};${playCount};${rating};${love};0`
     );
     fs.writeFileSync(
       'export.csv',
@@ -65,7 +65,7 @@ describe('sync rules on a real database', () => {
         album_artist_id TEXT, missing BOOLEAN DEFAULT FALSE NOT NULL, average_rating REAL NOT NULL DEFAULT 0)`,
       'CREATE TABLE media_file_artists (media_file_id TEXT, artist_id TEXT, role TEXT)',
       `CREATE TABLE annotation (user_id TEXT, item_id TEXT, item_type TEXT, play_count INTEGER DEFAULT 0, rating INTEGER DEFAULT 0,
-        starred BOOL DEFAULT FALSE NOT NULL, play_date INTEGER, starred_at INTEGER, UNIQUE (user_id, item_id, item_type))`,
+        starred BOOL DEFAULT FALSE NOT NULL, play_date INTEGER, starred_at INTEGER, rated_at INTEGER, UNIQUE (user_id, item_id, item_type))`,
       "INSERT INTO user VALUES ('newest', 'other', 2000), ('oldest', 'me', 1000)",
       "INSERT INTO album VALUES ('al1', 'Album', 0)",
       "INSERT INTO artist VALUES ('ar1', 'Artist', 0)"
@@ -221,6 +221,51 @@ describe('sync rules on a real database', () => {
         { id: 'unrated', average_rating: 0 }
       ]
     );
+  });
+
+  describe('rated and loved dates', () => {
+    const LAST_PLAYED = Date.UTC(2024, 5, 15, 10);
+    const OLDER = Date.UTC(2020, 0, 1);
+    const NEWER = Date.UTC(2026, 0, 1);
+    const played = { lastPlayed: '15/06/2024 12:00', rating: 80, love: 'L' };
+    const tracks = [
+      { id: 'created', ...played },
+      { id: 'never-played', rating: 80, love: 'L' },
+      { id: 'older', ...played },
+      { id: 'newer', ...played },
+      { id: 'unchanged', ...played }
+    ];
+    const dates = () =>
+      Object.fromEntries(
+        select('SELECT item_id, rated_at, starred_at FROM annotation').map(row => [row.item_id, [row.rated_at, row.starred_at]])
+      );
+
+    beforeEach(() => {
+      for (const { id } of tracks) {
+        addTrack(id);
+      }
+      execute(
+        `INSERT INTO annotation (user_id, item_id, item_type, rating, starred, rated_at, starred_at) VALUES
+          ('oldest', 'older', 'media_file', 3, 0, ${OLDER}, ${OLDER}),
+          ('oldest', 'newer', 'media_file', 3, 0, ${NEWER}, ${NEWER}),
+          ('oldest', 'unchanged', 'media_file', 4, 1, NULL, NULL)`
+      );
+    });
+
+    for (const first of [false, true]) {
+      it(`should use the last played date when a rating or a love changes, unless a newer date exists${first ? ', with --first' : ''}`, async () => {
+        await fullSync(tracks, { first });
+        assert.deepStrictEqual(dates(), {
+          created: [LAST_PLAYED, LAST_PLAYED],
+          'never-played': [null, null],
+          older: [LAST_PLAYED, LAST_PLAYED],
+          newer: [NEWER, NEWER],
+          unchanged: [null, null],
+          al1: [LAST_PLAYED, null],
+          ar1: [LAST_PLAYED, null]
+        });
+      });
+    }
   });
 
   describe('last played dates', () => {

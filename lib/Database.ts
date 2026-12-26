@@ -22,6 +22,7 @@ export type AnnotationUpdate = {
   rating?: number;
   play_date?: Dayjs | string | number | null;
   starred_at?: Dayjs | string | number | null;
+  rated_at?: Dayjs | string | number | null;
   ann_id?: string;
 };
 
@@ -124,6 +125,11 @@ class Database {
     return 'missing' in this.getTableSchema('media_file');
   }
 
+  // Not in older Navidrome versions
+  hasRatedAtColumn(): boolean {
+    return 'rated_at' in this.getTableSchema('annotation');
+  }
+
   /**
    * Refresh the average of all users' ratings, which Navidrome only computes when a rating goes through its own API
    */
@@ -184,6 +190,9 @@ class Database {
     }
     if (update.starred_at) {
       update.starred_at = this.toDbDate(update.starred_at);
+    }
+    if (update.rated_at) {
+      update.rated_at = this.toDbDate(update.rated_at);
     }
 
     if (needsCreate) {

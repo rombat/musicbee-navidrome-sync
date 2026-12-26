@@ -79,6 +79,7 @@ type FoundTrackRow = {
   annotation_rating: number | null;
   annotation_starred: number | null;
   annotation_starred_at: string | number | null;
+  annotation_rated_at: string | number | null;
 };
 
 type AlbumWithStatsRow = {
@@ -93,6 +94,7 @@ type AlbumWithStatsRow = {
   album_play_count: number | null;
   album_last_played: string | number | null;
   album_starred: number | null;
+  album_rated_at: string | number | null;
 };
 
 type ArtistWithStatsRow = {
@@ -107,6 +109,7 @@ type ArtistWithStatsRow = {
   artist_play_count: number | null;
   artist_last_played: string | number | null;
   artist_starred: number | null;
+  artist_rated_at: string | number | null;
 };
 
 class MBNDSynchronizer {
@@ -387,6 +390,7 @@ class MBNDSynchronizer {
 
     // Missing files stay candidates, after the present ones: their plays must not go to another file with the same name
     const missingColumn = database.hasMissingColumn() ? 'mf.missing' : '0';
+    const hasRatedAt = database.hasRatedAtColumn();
 
     await this.database.executeTransaction(async () => {
       await this.processCsv('process', (track: CsvTrack) => {
@@ -408,7 +412,8 @@ class MBNDSynchronizer {
             a.play_date as annotation_play_date,
             a.rating as annotation_rating,
             a.starred as annotation_starred,
-            a.starred_at as annotation_starred_at
+            a.starred_at as annotation_starred_at,
+            ${hasRatedAt ? 'a.rated_at' : 'NULL'} as annotation_rated_at
           FROM media_file mf
           LEFT JOIN annotation a ON (
             a.item_id = mf.id
@@ -447,16 +452,23 @@ class MBNDSynchronizer {
           play_date: foundTrack.annotation_play_date,
           rating: foundTrack.annotation_rating || 0,
           starred: foundTrack.annotation_starred || 0,
-          starred_at: foundTrack.annotation_starred_at
+          starred_at: foundTrack.annotation_starred_at,
+          rated_at: foundTrack.annotation_rated_at
         };
 
         const update: AnnotationUpdate = {};
+        // MusicBee does not export when a track was rated or loved: its last play is a close enough date
         if (track.rating !== annotation.rating && (options.forceRatings || track.rating > annotation.rating)) {
           update.rating = track.rating;
+          if (hasRatedAt && isDateAfter(track.lastPlayed, annotation.rated_at)) {
+            update.rated_at = track.lastPlayed;
+          }
         }
         if (track.love > annotation.starred) {
           update.starred = track.love;
-          update.starred_at = track.lastPlayed || null;
+          if (isDateAfter(track.lastPlayed, annotation.starred_at)) {
+            update.starred_at = track.lastPlayed;
+          }
         }
         if (options.first && track.playCount) {
           update.play_count = annotation.play_count + track.playCount;
@@ -524,7 +536,8 @@ class MBNDSynchronizer {
         MAX(aa.rating) AS album_rating,
         MAX(aa.play_count) AS album_play_count,
         MAX(aa.play_date) AS album_last_played,
-        MAX(aa.starred) AS album_starred
+        MAX(aa.starred) AS album_starred,
+        ${database.hasRatedAtColumn() ? 'MAX(aa.rated_at)' : 'NULL'} AS album_rated_at
       FROM album a
       INNER JOIN media_file mf ON (mf.album_id = a.id ${this.getMissingFilter()})
       LEFT JOIN annotation ta ON (
@@ -571,6 +584,7 @@ class MBNDSynchronizer {
     progressBar?.start(albumsData.length, 0);
 
     let albumUpdatedCount = 0;
+    const hasRatedAt = database.hasRatedAtColumn();
 
     await this.database.executeTransaction(() => {
       for (const albumData of albumsData) {
@@ -591,6 +605,9 @@ class MBNDSynchronizer {
           const newRating = Math.round(albumData.tracks_rating_sum / albumData.tracks_rated_count);
           if (newRating !== currentRating && (options.forceRatings || newRating > currentRating)) {
             update.rating = newRating;
+            if (hasRatedAt && isDateAfter(albumData.tracks_last_played, albumData.album_rated_at)) {
+              update.rated_at = albumData.tracks_last_played;
+            }
           }
         }
 
@@ -675,7 +692,8 @@ class MBNDSynchronizer {
         MAX(aa.rating) AS artist_rating,
         MAX(aa.play_count) AS artist_play_count,
         MAX(aa.play_date) AS artist_last_played,
-        MAX(aa.starred) AS artist_starred
+        MAX(aa.starred) AS artist_starred,
+        ${database.hasRatedAtColumn() ? 'MAX(aa.rated_at)' : 'NULL'} AS artist_rated_at
       FROM artist ar
       ${joinClause}
       ${annotationJoin}
@@ -718,6 +736,7 @@ class MBNDSynchronizer {
     progressBar?.start(artistsData.length, 0);
 
     let artistUpdatedCount = 0;
+    const hasRatedAt = database.hasRatedAtColumn();
 
     await this.database.executeTransaction(() => {
       for (const artistData of artistsData) {
@@ -738,6 +757,9 @@ class MBNDSynchronizer {
           const newRating = Math.round(artistData.tracks_rating_sum / artistData.tracks_rated_count);
           if (newRating !== currentRating && (options.forceRatings || newRating > currentRating)) {
             update.rating = newRating;
+            if (hasRatedAt && isDateAfter(artistData.tracks_last_played, artistData.artist_rated_at)) {
+              update.rated_at = artistData.tracks_last_played;
+            }
           }
         }
 

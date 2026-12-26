@@ -93,6 +93,7 @@ All commands have these options available:
   - For tracks: if MusicBee rating is greater than Navidrome rating
   - For albums, if more than half of the album tracks are rated (its rating will be the average of available tracks ratings)
   - For artists, same as album, will be applied only to artists with more than 1 track
+- MusicBee does not export when a track was rated or loved. When a sync changes a rating or a loved track, Navidrome gets the last played date instead, unless it already has a more recent one. No date is set if the track was never played
 - Files flagged as missing in Navidrome are ignored
 - Navidrome average ratings (all users) are refreshed at the end of every command
 - **Cross-version compatibility**: Automatically detects and works with both old and new Navidrome database schemas
