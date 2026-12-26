@@ -56,7 +56,7 @@ describe('sync rules on a real database', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbnds-'));
     process.chdir(tmpDir); // backups are created in the working directory
     execute(
-      'CREATE TABLE user (id TEXT, user_name TEXT)',
+      'CREATE TABLE user (id TEXT, user_name TEXT, created_at INTEGER)',
       'CREATE TABLE album (id TEXT, name TEXT)',
       'CREATE TABLE artist (id TEXT, name TEXT)',
       `CREATE TABLE media_file (id TEXT, path TEXT, title TEXT, album TEXT, album_id TEXT, artist_id TEXT, album_artist TEXT,
@@ -64,7 +64,7 @@ describe('sync rules on a real database', () => {
       'CREATE TABLE media_file_artists (media_file_id TEXT, artist_id TEXT, role TEXT)',
       `CREATE TABLE annotation (user_id TEXT, item_id TEXT, item_type TEXT, play_count INTEGER DEFAULT 0, rating INTEGER DEFAULT 0,
         starred BOOL DEFAULT FALSE NOT NULL, play_date INTEGER, starred_at INTEGER, UNIQUE (user_id, item_id, item_type))`,
-      "INSERT INTO user VALUES ('u1', 'me')",
+      "INSERT INTO user VALUES ('newest', 'other', 2000), ('oldest', 'me', 1000)",
       "INSERT INTO album VALUES ('al1', 'Album')",
       "INSERT INTO artist VALUES ('ar1', 'Artist')"
     );
@@ -73,6 +73,12 @@ describe('sync rules on a real database', () => {
   afterEach(() => {
     process.chdir(originalCwd);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('should use the oldest user by default', async () => {
+    addTrack('t1');
+    await fullSync([{ id: 't1', playCount: 1 }]);
+    assert.deepStrictEqual(select('SELECT DISTINCT user_id FROM annotation'), [{ user_id: 'oldest' }]);
   });
 
   describe('play counts', () => {
@@ -89,7 +95,7 @@ describe('sync rules on a real database', () => {
         for (const { musicBee } of cases) {
           addTrack(`t${musicBee}`);
           execute(
-            `INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('u1', 't${musicBee}', 'media_file', 5)`
+            `INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('oldest', 't${musicBee}', 'media_file', 5)`
           );
         }
 

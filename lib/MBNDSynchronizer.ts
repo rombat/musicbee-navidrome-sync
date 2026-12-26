@@ -187,7 +187,7 @@ class MBNDSynchronizer {
     const user = (
       options.user
         ? database.prepare('SELECT id, user_name FROM user WHERE user_name = ?').get(options.user)
-        : database.prepare('SELECT id, user_name FROM user LIMIT 1').get()
+        : database.prepare('SELECT id, user_name FROM user ORDER BY created_at LIMIT 1').get()
     ) as NavidromeUser | undefined;
 
     if (!user) {
