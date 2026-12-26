@@ -443,12 +443,18 @@ class MBNDSynchronizer {
       return isDraw && !exactCase.missing ? exactCase : closest;
     };
 
-    // Score of the closest MusicBee track for each Navidrome file
-    const bestScores = new Map<string, number>();
+    // The only MusicBee track used for each Navidrome file: the closest one, then the most played
+    const bestTracks = new Map<string, { score: number; playCount: number }>();
     const onTrack = (track: CsvTrack) => {
       const file = findTrack(track);
-      if (file) {
-        bestScores.set(file.id, Math.max(getMatchScore(track, file), bestScores.get(file.id) ?? 0));
+      if (!file) {
+        return;
+      }
+      const { playCount } = track;
+      const score = getMatchScore(track, file);
+      const best = bestTracks.get(file.id);
+      if (!best || score > best.score || (score === best.score && playCount > best.playCount)) {
+        bestTracks.set(file.id, { score, playCount });
       }
     };
     const onMalformedRow = (lineNumber: number, content: string) => {
@@ -477,20 +483,26 @@ class MBNDSynchronizer {
 
         const foundTrack = findTrack(track);
 
-        // This file belongs to another MusicBee track with the same title and file name: the current one is not in Navidrome
-        const isOtherTrack = foundTrack && getMatchScore(track, foundTrack) < (bestScores.get(foundTrack.id) ?? 0);
+        const best = foundTrack && bestTracks.get(foundTrack.id);
 
-        if (!foundTrack || foundTrack.missing || isOtherTrack) {
+        if (
+          !foundTrack ||
+          foundTrack.missing ||
+          best?.score !== getMatchScore(track, foundTrack) ||
+          best.playCount !== track.playCount
+        ) {
           notFoundTracksCount++;
           if (options.exportNotFound) {
             const separator = track.filePath.includes('\\') ? '\\' : '/';
             notFoundTracks.push(`${track.filePath}${separator}${track.filename}`);
           }
           if (options.verbose) {
-            console.error(`track not found. path: ${track.filePath} | filename: ${track.filename}`);
+            const reason = foundTrack && !foundTrack.missing ? ' | its Navidrome file is used by another MusicBee track' : '';
+            console.error(`track not found. path: ${track.filePath} | filename: ${track.filename}${reason}`);
           }
           return;
         }
+        bestTracks.delete(foundTrack.id); // the same track twice in MusicBee: --first would add both play counts
 
         if (options.verbose) {
           console.log(`processing track: ${track.filePath}`);

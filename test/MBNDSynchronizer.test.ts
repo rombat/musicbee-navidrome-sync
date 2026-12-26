@@ -96,13 +96,8 @@ describe('MBNDSynchronizer', () => {
       mock.method(
         synchronizer as unknown as SynchronizerInternals,
         'processCsv',
-        async (mode: string, onTrack?: (track: unknown) => void) => {
-          if (mode === 'count') {
-            return 1;
-          }
-          if (mode === 'process' && onTrack) {
-            onTrack(mockTrack);
-          }
+        async (_mode: string, onTrack?: (track: unknown) => void) => {
+          onTrack?.(mockTrack);
           return 1;
         }
       );

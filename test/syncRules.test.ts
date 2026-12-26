@@ -288,6 +288,64 @@ describe('sync rules on a real database', () => {
     });
   });
 
+  describe('the same track twice in MusicBee', () => {
+    const copyIn = (root: string, playCount: number, rating = 0) => ({
+      id: 't1',
+      folder: `${root}\\Artist\\Album`,
+      playCount,
+      rating
+    });
+    const annotation = () => select("SELECT play_count, rating FROM annotation WHERE item_id = 't1'")[0];
+
+    for (const plays of [
+      [10, 10],
+      [10, 8],
+      [8, 10]
+    ]) {
+      for (const { first, expected } of [
+        { first: true, expected: 15 },
+        { first: false, expected: 10 }
+      ]) {
+        it(`should only use the most played one, with ${plays.join(' and ')} plays${first ? ' and --first' : ''}`, async () => {
+          addTrack('t1');
+          execute("INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('oldest', 't1', 'media_file', 5)");
+          await fullSync([copyIn('Old', plays[0]), copyIn('New', plays[1])], { first });
+          assert.strictEqual(annotation().play_count, expected);
+        });
+      }
+    }
+
+    it('should use one even if none was played', async () => {
+      addTrack('t1');
+      await fullSync([copyIn('Old', 0), copyIn('New', 0, 80)], { first: true });
+      assert.strictEqual(annotation().rating, 4);
+    });
+
+    it('should tell which one was not used', async () => {
+      addTrack('t1');
+      const { mock: error } = mock.method(console, 'error', () => {});
+      const { mock: warn } = mock.method(console, 'warn', () => {});
+      try {
+        await fullSync([copyIn('Old', 8), copyIn('New', 10), { id: 'absent', playCount: 1 }], { exportNotFound: true });
+        assert.deepStrictEqual(
+          error.calls.map(call => call.arguments[0]),
+          [
+            'track not found. path: M:\\Old\\Artist\\Album | filename: t1.mp3 | its Navidrome file is used by another MusicBee track',
+            'track not found. path: M:\\Artist\\Album | filename: absent.mp3'
+          ]
+        );
+        assert.deepStrictEqual(
+          warn.calls.map(call => call.arguments[0]),
+          ['2 tracks not found']
+        );
+        const exported = fs.readdirSync('.').find(file => file.startsWith('not_found_tracks')) as string;
+        assert.match(fs.readFileSync(exported, 'utf8'), /M:\\Old\\Artist\\Album\\t1\.mp3/);
+      } finally {
+        mock.restoreAll();
+      }
+    });
+  });
+
   describe('file names and folders in another case', () => {
     const cases = [
       { name: 'an accented letter', files: ['Artist/Album/École'], track: 'école', expected: 'Artist/Album/École' },
