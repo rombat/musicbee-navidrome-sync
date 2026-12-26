@@ -13,7 +13,7 @@ dayjs.extend(customParseFormat);
 import packageJson from '../package.json' with { type: 'json' };
 import type { AnnotationUpdate, Database } from './Database.js';
 import * as dbManager from './Database.js';
-import { findBestMatch, isDateAfter } from './helpers.js';
+import { findBestMatch, getMatchScore, isDateAfter } from './helpers.js';
 
 export type RawSyncOptions = {
   first?: boolean;
@@ -345,6 +345,10 @@ class MBNDSynchronizer {
         return fileLineString;
       })
       .subscribe((track: CsvTrack) => {
+        if (mode === 'count') {
+          onTrack?.(track); // every track, even never played
+        }
+
         const trackEligible = !!track.playCount || !!track.rating || !!track.lastPlayed || !!track.love;
         if (!trackEligible) {
           return;
@@ -374,30 +378,12 @@ class MBNDSynchronizer {
     let notFoundTracksCount = 0;
     const notFoundTracks: string[] = [];
 
-    const totalEligibleTracks = await this.processCsv('count');
-    console.log(`${paths.csvFilePath} parsed successfully, ${totalEligibleTracks} potential tracks to be updated`);
-
-    console.log('Processing tracks...');
-
-    let progressBar: cliProgress.SingleBar | null = null;
-    if (!options.verbose) {
-      progressBar = new cliProgress.SingleBar(
-        { etaBuffer: Math.max(100, Math.floor(totalEligibleTracks * 0.1)) },
-        cliProgress.Presets.shades_classic
-      );
-      progressBar.start(totalEligibleTracks, 0);
-    }
-
     // Missing files stay candidates, after the present ones: their plays must not go to another file with the same name
     const missingColumn = database.hasMissingColumn() ? 'mf.missing' : '0';
     const hasRatedAt = database.hasRatedAtColumn();
-
-    await this.database.executeTransaction(async () => {
-      await this.processCsv('process', (track: CsvTrack) => {
-        progressBar?.increment();
-
-        const foundTracks = database.query<FoundTrackRow>(
-          `
+    const findTrack = (track: CsvTrack): FoundTrackRow | undefined => {
+      const foundTracks = database.query<FoundTrackRow>(
+        `
           SELECT
             mf.id,
             mf.path,
@@ -423,14 +409,46 @@ class MBNDSynchronizer {
           WHERE mf.title = ?
           ORDER BY missing
         `,
-          [user.id, track.title]
-        );
-        let foundTrack = findBestMatch(track, foundTracks);
-        if (!foundTrack || foundTrack.missing) {
-          foundTrack = findBestMatch(track, foundTracks, true);
-        }
+        [user.id, track.title]
+      );
+      let foundTrack = findBestMatch(track, foundTracks);
+      if (!foundTrack || foundTrack.missing) {
+        foundTrack = findBestMatch(track, foundTracks, true);
+      }
+      return foundTrack;
+    };
 
-        if (!foundTrack || foundTrack.missing) {
+    // Score of the closest MusicBee track for each Navidrome file
+    const bestScores = new Map<string, number>();
+    const totalEligibleTracks = await this.processCsv('count', track => {
+      const file = findTrack(track);
+      if (file) {
+        bestScores.set(file.id, Math.max(getMatchScore(track, file), bestScores.get(file.id) ?? 0));
+      }
+    });
+    console.log(`${paths.csvFilePath} parsed successfully, ${totalEligibleTracks} potential tracks to be updated`);
+
+    console.log('Processing tracks...');
+
+    let progressBar: cliProgress.SingleBar | null = null;
+    if (!options.verbose) {
+      progressBar = new cliProgress.SingleBar(
+        { etaBuffer: Math.max(100, Math.floor(totalEligibleTracks * 0.1)) },
+        cliProgress.Presets.shades_classic
+      );
+      progressBar.start(totalEligibleTracks, 0);
+    }
+
+    await this.database.executeTransaction(async () => {
+      await this.processCsv('process', (track: CsvTrack) => {
+        progressBar?.increment();
+
+        const foundTrack = findTrack(track);
+
+        // This file belongs to another MusicBee track with the same title and file name: the current one is not in Navidrome
+        const isOtherTrack = foundTrack && getMatchScore(track, foundTrack) < (bestScores.get(foundTrack.id) ?? 0);
+
+        if (!foundTrack || foundTrack.missing || isOtherTrack) {
           notFoundTracksCount++;
           if (options.exportNotFound) {
             const separator = track.filePath.includes('\\') ? '\\' : '/';

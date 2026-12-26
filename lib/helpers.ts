@@ -56,6 +56,20 @@ const findBestMatch = <T extends WithPath>(
 };
 
 /**
+ * Number of folders a MusicBee track and a Navidrome track have in common, starting from the file
+ */
+const getMatchScore = (mbTrack: MBTrackForMatch, ndTrack: WithPath): number => {
+  const fold = (path: string): string[] => getSegments(path.normalize('NFC').toLowerCase()).reverse();
+  const mbFolders = fold(mbTrack.filePath);
+  const ndFolders = fold(ndTrack.path).slice(1);
+  let score = 0;
+  while (score < mbFolders.length && mbFolders[score] === ndFolders[score]) {
+    score++;
+  }
+  return score;
+};
+
+/**
  * Safe date comparison - handles dayjs objects vs database strings
  * All comparisons are done in UTC to ensure consistency
  * dateA usually comes from CSV (already a dayjs UTC object)
@@ -76,4 +90,4 @@ const isDateAfter = (dateA: Dayjs | string | number | null | undefined, dateB: s
 };
 
 export type { MBTrackForMatch, WithPath };
-export { findBestMatch, isDateAfter };
+export { findBestMatch, getMatchScore, isDateAfter };

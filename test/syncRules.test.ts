@@ -192,6 +192,46 @@ describe('sync rules on a real database', () => {
     ]);
   });
 
+  describe('tracks with the same title, file name and parent folders', () => {
+    const trackOf = (artist: string, playCount: number, root = '') => ({
+      id: 'Intro',
+      folder: `${root}${artist}\\Live\\CD1`,
+      playCount
+    });
+    const plays = () =>
+      Object.fromEntries(
+        select("SELECT item_id, play_count FROM annotation WHERE item_type = 'media_file'").map(row => [
+          row.item_id,
+          row.play_count
+        ])
+      );
+
+    it('should not give the plays of a track absent from Navidrome to the other one', async () => {
+      addTrack('B', { file: 'Intro', folder: 'B/Live/CD1' });
+      await fullSync([trackOf('A', 50), trackOf('B', 3)]);
+      assert.deepStrictEqual(plays(), { B: 3 });
+    });
+
+    it('should not either when the other one was never played, whatever their order', async () => {
+      addTrack('B', { file: 'Intro', folder: 'B/Live/CD1' });
+      await fullSync([trackOf('B', 0), trackOf('A', 50)]);
+      assert.deepStrictEqual(plays(), {});
+    });
+
+    it('should not either when the libraries have different roots', async () => {
+      addTrack('B', { file: 'Intro', folder: '/srv/music/B/Live/CD1' });
+      await fullSync([trackOf('A', 50, 'data\\'), trackOf('B', 3, 'data\\')]);
+      assert.deepStrictEqual(plays(), { B: 3 });
+    });
+
+    it('should update both when both are in Navidrome', async () => {
+      addTrack('A', { file: 'Intro', folder: 'A/Live/CD1' });
+      addTrack('B', { file: 'Intro', folder: 'B/Live/CD1' });
+      await fullSync([trackOf('A', 50), trackOf('B', 3)]);
+      assert.deepStrictEqual(plays(), { A: 50, B: 3 });
+    });
+  });
+
   describe('file names and folders in another case', () => {
     const cases = [
       { name: 'an accented letter', files: ['Artist/Album/École'], track: 'école', expected: 'Artist/Album/École' },
