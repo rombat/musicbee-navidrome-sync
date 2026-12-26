@@ -412,13 +412,10 @@ class MBNDSynchronizer {
           update.starred = track.love;
           update.starred_at = track.lastPlayed || null;
         }
-        if (track.playCount !== annotation.play_count) {
-          if (track.playCount > annotation.play_count) {
-            update.play_count = track.playCount;
-          }
-          if (options.first && annotation.play_count + track.playCount > annotation.play_count) {
-            update.play_count = annotation.play_count + track.playCount;
-          }
+        if (options.first && track.playCount) {
+          update.play_count = annotation.play_count + track.playCount;
+        } else if (track.playCount > annotation.play_count) {
+          update.play_count = track.playCount;
         }
 
         if (isDateAfter(track.lastPlayed, annotation.play_date)) {

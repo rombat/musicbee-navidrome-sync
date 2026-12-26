@@ -1,0 +1,108 @@
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+
+import { init } from '../lib/Database.js';
+import { MBNDSynchronizer, type RawSyncOptions } from '../lib/MBNDSynchronizer.js';
+
+type CsvTrack = { id: string; lastPlayed?: string; playCount?: number; rating?: number };
+
+describe('sync rules on a real database', () => {
+  const originalCwd = process.cwd();
+  let tmpDir: string;
+
+  const execute = (...statements: string[]) => {
+    const database = init('navidrome.db');
+    for (const sql of statements) {
+      database.prepare(sql).run();
+    }
+    database.close();
+  };
+
+  const select = (sql: string) => {
+    const database = init('navidrome.db');
+    const rows = database.query(sql).map(row => ({ ...row }));
+    database.close();
+    return rows;
+  };
+
+  const addTrack = (id: string) =>
+    execute(
+      `INSERT INTO media_file VALUES ('${id}', 'Artist/Album/${id}.mp3', '${id}', 'Album', 'al1', 'ar1', 'Artist', 'ar1')`,
+      `INSERT INTO media_file_artists VALUES ('${id}', 'ar1', 'artist')`
+    );
+
+  const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}) => {
+    const rows = tracks.map(
+      ({ id, lastPlayed = 'Unknown', playCount = 0, rating = 0 }) =>
+        `M:\\Artist\\Album;${id}.mp3;Album;${id};${lastPlayed};${playCount};${rating};;0`
+    );
+    fs.writeFileSync(
+      'export.csv',
+      ['<File path>;<Filename>;<Folder>;<Title>;<Last Played>;<Play Count>;<Rating>;<Love>;<Skip Count>', ...rows].join('\n')
+    );
+    await new MBNDSynchronizer({
+      csv: 'export.csv',
+      db: 'navidrome.db',
+      datetimeFormat: 'DD/MM/YYYY HH:mm',
+      verbose: true,
+      ...options
+    }).run('fullSync');
+  };
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbnds-'));
+    process.chdir(tmpDir); // backups are created in the working directory
+    execute(
+      'CREATE TABLE user (id TEXT, user_name TEXT)',
+      'CREATE TABLE album (id TEXT, name TEXT)',
+      'CREATE TABLE artist (id TEXT, name TEXT)',
+      `CREATE TABLE media_file (id TEXT, path TEXT, title TEXT, album TEXT, album_id TEXT, artist_id TEXT, album_artist TEXT,
+        album_artist_id TEXT)`,
+      'CREATE TABLE media_file_artists (media_file_id TEXT, artist_id TEXT, role TEXT)',
+      `CREATE TABLE annotation (user_id TEXT, item_id TEXT, item_type TEXT, play_count INTEGER DEFAULT 0, rating INTEGER DEFAULT 0,
+        starred BOOL DEFAULT FALSE NOT NULL, play_date INTEGER, starred_at INTEGER, UNIQUE (user_id, item_id, item_type))`,
+      "INSERT INTO user VALUES ('u1', 'me')",
+      "INSERT INTO album VALUES ('al1', 'Album')",
+      "INSERT INTO artist VALUES ('ar1', 'Artist')"
+    );
+  });
+
+  afterEach(() => {
+    process.chdir(originalCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('play counts', () => {
+    // Navidrome has 5 plays for each track
+    const cases = [
+      { musicBee: 0, first: 5, regular: 5 },
+      { musicBee: 4, first: 9, regular: 5 },
+      { musicBee: 5, first: 10, regular: 5 },
+      { musicBee: 6, first: 11, regular: 6 }
+    ];
+
+    for (const mode of ['first', 'regular'] as const) {
+      it(`should ${mode === 'first' ? 'add both counts with --first' : 'keep the highest count without --first'}`, async () => {
+        for (const { musicBee } of cases) {
+          addTrack(`t${musicBee}`);
+          execute(
+            `INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('u1', 't${musicBee}', 'media_file', 5)`
+          );
+        }
+
+        await fullSync(
+          cases.map(({ musicBee }) => ({ id: `t${musicBee}`, playCount: musicBee, rating: 60 })),
+          { first: mode === 'first' }
+        );
+
+        assert.deepStrictEqual(
+          select("SELECT item_id, play_count FROM annotation WHERE item_type = 'media_file' ORDER BY item_id"),
+          cases.map(c => ({ item_id: `t${c.musicBee}`, play_count: c[mode] }))
+        );
+      });
+    }
+  });
+});
