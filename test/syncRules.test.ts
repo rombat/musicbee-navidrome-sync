@@ -77,6 +77,41 @@ describe('sync rules on a real database', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  describe('database file safety', () => {
+    const dbFiles = () => fs.readdirSync('.').filter(file => file.startsWith('navidrome.db'));
+
+    for (const suffix of ['-wal', '-journal']) {
+      it(`should refuse to start when a ${suffix} file holds changes`, async () => {
+        addTrack('t1');
+        const original = fs.readFileSync('navidrome.db');
+        fs.writeFileSync(`navidrome.db${suffix}`, 'changes');
+
+        await assert.rejects(fullSync([{ id: 't1', playCount: 1 }]), /holds changes missing from the DB file/);
+
+        assert.ok(fs.readFileSync('navidrome.db').equals(original));
+        assert.strictEqual(fs.readFileSync(`navidrome.db${suffix}`, 'utf8'), 'changes');
+      });
+    }
+
+    it('should leave the file as it was when the sync fails after writing tracks and albums', async () => {
+      addTrack('t1');
+      execute('DROP TABLE media_file_artists', 'DROP TABLE artist');
+      const original = fs.readFileSync('navidrome.db');
+
+      await assert.rejects(fullSync([{ id: 't1', playCount: 1 }]), /no such table: artist/);
+
+      assert.ok(fs.readFileSync('navidrome.db').equals(original));
+      assert.deepStrictEqual(dbFiles(), ['navidrome.db']);
+    });
+
+    it('should accept an empty -wal file', async () => {
+      addTrack('t1');
+      fs.writeFileSync('navidrome.db-wal', '');
+      await fullSync([{ id: 't1', playCount: 1 }]);
+      assert.strictEqual(select("SELECT play_count FROM annotation WHERE item_id = 't1'")[0].play_count, 1);
+    });
+  });
+
   it('should use the oldest user by default', async () => {
     addTrack('t1');
     await fullSync([{ id: 't1', playCount: 1 }]);

@@ -152,7 +152,7 @@ class MBNDSynchronizer {
   }
 
   /**
-   * check/set files paths, backup DB file, connect to it and get navidrome user
+   * check/set files paths and backup DB file
    */
   initiate(action: string): void {
     const { options, paths } = this;
@@ -178,10 +178,16 @@ class MBNDSynchronizer {
       );
     }
 
-    this.backupDbFile();
+    // SQLite would apply these changes to the DB, even if they come from an older copy of it
+    for (const pendingFile of [`${paths.dbFilePath}-wal`, `${paths.dbFilePath}-journal`]) {
+      if (fs.existsSync(pendingFile) && fs.statSync(pendingFile).size > 0) {
+        throw new Error(
+          `${pendingFile} holds changes missing from the DB file. Start again from a backup, or from a new copy of the Navidrome DB made after stopping Navidrome properly (or with the .backup command of sqlite3), without any -wal or -journal file next to it`
+        );
+      }
+    }
 
-    this.database = dbManager.init(paths.dbFilePath);
-    this.user = this.getUser();
+    this.backupDbFile();
   }
 
   getUser(): NavidromeUser {
@@ -218,16 +224,20 @@ class MBNDSynchronizer {
     if (!paths.backupFilePath || !paths.dbFilePath) {
       throw new Error('Backup or DB file path not set');
     }
-    fs.copyFileSync(paths.backupFilePath, paths.dbFilePath);
+    // Closed first: closing rolls back a transaction in progress, which must not be written over the restored file
     try {
       this.database.close();
     } catch (_e) {}
+    fs.copyFileSync(paths.backupFilePath, paths.dbFilePath);
   }
 
   async run(action: string): Promise<void> {
     this.initiate(action);
 
     try {
+      this.database = dbManager.init(this.paths.dbFilePath as string);
+      this.user = this.getUser();
+
       switch (action) {
         case 'fullSync':
           await this.fullSync();

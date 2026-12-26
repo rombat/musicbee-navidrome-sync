@@ -40,9 +40,9 @@ MusicBee to Navidrome Sync allows you to:
 7. **Shutdown Navidrome properly**. This is mandatory to avoid backing up its database while there's still operations going on with it.
 8. Once Navidrome is shut down, backup its database file, `navidrome.db`. Its location is usually in navidrome `/data` folder. You can back up it either by copying it or with sqlite3 CLI if installed (`sqlite3 <path to original file> ".timeout 30000" ".backup <path to backup file>"` for instance). ⚠️ If Navidrome has been properly shut down, you shouldn't have any remaining `navidrome.db-shm` or `navidrome.db-wal` next to `navidrome.db`.
 9. Download [this repository latest release](https://github.com/rombat/musicbee-navidrome-sync/releases/latest) .exe
-10. Copy **only** `navidrome.db` and `MusicBee_Export.csv` in the same folder as this .exe (or you can provide pathes with CLI, see **Commands** below).
+10. Copy **only** `navidrome.db` and `MusicBee_Export.csv` in the same folder as this .exe (or you can provide pathes with CLI, see **Commands** below). If there is a `navidrome.db-wal` or a `navidrome.db-journal` holding changes next to it, MBNDS refuses to start.
 11. Run the command you want to run (, see **Commands** below), your database file will be updated
-12. Once it's done, go back to navidrome `/data` folder where you found `navidrome.db` and overwrite it with the updated one.
+12. Once it's done, go back to navidrome `/data` folder where you found `navidrome.db` and overwrite it with the updated one. If there is still a `navidrome.db-wal` there, delete it: it belongs to the old database and could corrupt the new one. You can also delete `navidrome.db-shm`.
 13. Restart Navidrome, and that's it !
 
 <div align="center">
@@ -86,7 +86,7 @@ All commands have these options available:
 ## 📋 Notes
 
 - This is a **one way sync** only, from MusicBee to Navidrome. Can't do the other way.
-- A backup of your Navidrome DB is created in a newly created `backups` folder everytime you run a command
+- A backup of your Navidrome DB is created in a newly created `backups` folder everytime you run a command. It is restored if the command fails or is interrupted with Ctrl+C. If MBNDS is killed (closed window, crash...), start again from this backup or from a new copy of your DB
 - Updates are only applied when they are more favorable. ex: MusicBee rating > Navidrome rating (unless `--force-ratings` option is used), MusicBee play date > Navidrome play date...
 - Ratings are updated on certain conditions:
   - For tracks: if MusicBee rating is greater than Navidrome rating
