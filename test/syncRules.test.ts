@@ -1,6 +1,7 @@
 process.env.TZ = 'Europe/Paris'; // a timezone with daylight saving time
 
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +53,7 @@ describe('sync rules on a real database', () => {
       `INSERT INTO media_file_artists VALUES ('${id}', 'ar1', 'artist')`
     );
 
-  const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}) => {
+  const writeCsv = (tracks: CsvTrack[]) => {
     const rows = tracks.map(
       ({ id, title = id, folder = 'Artist\\Album', lastPlayed = 'Unknown', playCount = 0, rating = 0, love = '' }) =>
         `M:\\${folder};${id}.mp3;Album;${title};${lastPlayed};${playCount};${rating};${love};0`
@@ -61,6 +62,10 @@ describe('sync rules on a real database', () => {
       'export.csv',
       ['<File path>;<Filename>;<Folder>;<Title>;<Last Played>;<Play Count>;<Rating>;<Love>;<Skip Count>', ...rows].join('\n')
     );
+  };
+
+  const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}) => {
+    writeCsv(tracks);
     await new MBNDSynchronizer({
       csv: 'export.csv',
       db: 'navidrome.db',
@@ -119,6 +124,23 @@ describe('sync rules on a real database', () => {
       assert.ok(fs.readFileSync('navidrome.db').equals(original));
       assert.deepStrictEqual(dbFiles(), ['navidrome.db']);
     });
+
+    for (const moment of ['after writing the tracks', 'just after the end']) {
+      it(`should restore the backup and say so when interrupted ${moment}`, () => {
+        addTrack('t1');
+        writeCsv([{ id: 't1', playCount: 1 }]);
+        const original = fs.readFileSync('navidrome.db');
+
+        const script = path.join(import.meta.dirname, 'fixtures/interruptedSync.ts');
+        const { status, stdout, stderr } = spawnSync(process.execPath, [...process.execArgv, script, moment], {
+          encoding: 'utf8'
+        });
+
+        assert.strictEqual(status, 1, stderr);
+        assert.strictEqual(stdout.match(/DB has been restored from \S+_backup\.db: nothing has been synced/g)?.length, 1, stdout);
+        assert.ok(fs.readFileSync('navidrome.db').equals(original));
+      });
+    }
 
     it('should accept an empty -wal file', async () => {
       addTrack('t1');

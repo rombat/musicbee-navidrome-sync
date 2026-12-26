@@ -148,8 +148,12 @@ class MBNDSynchronizer {
       verbose: !!options.verbose
     };
 
-    process.on('SIGINT', () => this.restoreDbFile());
-    process.on('SIGTERM', () => this.restoreDbFile());
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => {
+        this.restoreDbFile();
+        process.exit(1);
+      });
+    }
 
     this.start = dayjs();
   }
@@ -232,6 +236,7 @@ class MBNDSynchronizer {
       this.database.close();
     } catch (_e) {}
     fs.copyFileSync(paths.backupFilePath, paths.dbFilePath);
+    console.log(`DB has been restored from ${paths.backupFilePath}: nothing has been synced`);
   }
 
   async run(action: string): Promise<void> {
