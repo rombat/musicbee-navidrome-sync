@@ -35,6 +35,13 @@ describe('findBestMatch', () => {
     assert.deepStrictEqual(result, expectedMatch);
   });
 
+  it('should only ignore case when asked to', () => {
+    const mbTrack = { filePath: 'M:\\Music\\Harmonies of Heaven', filename: '01 - True Light (outro).m4a' };
+    const ndTracks = [{ path: 'Music/Harmonies of heaven/01 - True Light (Outro).m4a' }];
+    assert.strictEqual(findBestMatch(mbTrack, ndTracks), undefined);
+    assert.strictEqual(findBestMatch(mbTrack, ndTracks, true), ndTracks[0]);
+  });
+
   it('should return undefined if no match is found', () => {
     const mbTrack = { filePath: 'V:\\data\\media\\music\\Nonexistent Path', filename: 'Nonexistent File.mp3' };
     const ndTracks = [

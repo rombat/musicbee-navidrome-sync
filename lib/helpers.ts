@@ -21,17 +21,19 @@ const getSegments = (path: string): string[] => normalizePath(path).split('/');
  */
 const findBestMatch = <T extends WithPath>(
   mbTrack: MBTrackForMatch,
-  ndTracks: ReadonlyArray<T | null | undefined>
+  ndTracks: ReadonlyArray<T | null | undefined>,
+  ignoreCase = false
 ): T | undefined => {
-  const mbTrackSegments = getSegments(mbTrack.filePath).reverse();
-  mbTrackSegments.unshift(mbTrack.filename);
+  const fold = (text: string): string => (ignoreCase ? text.normalize('NFC').toLowerCase() : text);
+  const mbTrackSegments = getSegments(fold(mbTrack.filePath)).reverse();
+  mbTrackSegments.unshift(fold(mbTrack.filename));
   let bestMatch: T | undefined;
   let bestMatchScore = 0;
 
   ndTracks
     .filter((t): t is T => Boolean(t))
     .forEach(ndTrack => {
-      const ndTrackSegments = getSegments(ndTrack.path).reverse();
+      const ndTrackSegments = getSegments(fold(ndTrack.path)).reverse();
       let matchScore = 0;
 
       if (mbTrackSegments[0] !== ndTrackSegments[0]) {

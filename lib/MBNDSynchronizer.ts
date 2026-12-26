@@ -421,12 +421,14 @@ class MBNDSynchronizer {
             AND a.user_id = ?
           )
           WHERE mf.title = ?
-          AND mf.path LIKE ?
           ORDER BY missing
         `,
-          [user.id, track.title, `%${track.filename}`]
+          [user.id, track.title]
         );
-        const foundTrack = findBestMatch(track, foundTracks);
+        let foundTrack = findBestMatch(track, foundTracks);
+        if (!foundTrack || foundTrack.missing) {
+          foundTrack = findBestMatch(track, foundTracks, true);
+        }
 
         if (!foundTrack || foundTrack.missing) {
           notFoundTracksCount++;

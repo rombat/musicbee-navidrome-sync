@@ -9,7 +9,15 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { init } from '../lib/Database.js';
 import { MBNDSynchronizer, type RawSyncOptions } from '../lib/MBNDSynchronizer.js';
 
-type CsvTrack = { id: string; lastPlayed?: string; playCount?: number; rating?: number; love?: string };
+type CsvTrack = {
+  id: string;
+  title?: string;
+  folder?: string;
+  lastPlayed?: string;
+  playCount?: number;
+  rating?: number;
+  love?: string;
+};
 
 describe('sync rules on a real database', () => {
   const originalCwd = process.cwd();
@@ -30,16 +38,24 @@ describe('sync rules on a real database', () => {
     return rows;
   };
 
-  const addTrack = (id: string, { file = id, folder = 'Artist/Album', missing = 0 } = {}) =>
+  const addTrack = (
+    id: string,
+    {
+      file = id,
+      title = file,
+      folder = 'Artist/Album',
+      missing = 0
+    }: { file?: string; title?: string; folder?: string; missing?: number } = {}
+  ) =>
     execute(
-      `INSERT INTO media_file VALUES ('${id}', '${folder}/${file}.mp3', '${file}', 'Album', 'al1', 'ar1', 'Artist', 'ar1', ${missing}, 0)`,
+      `INSERT INTO media_file VALUES ('${id}', '${folder}/${file}.mp3', '${title}', 'Album', 'al1', 'ar1', 'Artist', 'ar1', ${missing}, 0)`,
       `INSERT INTO media_file_artists VALUES ('${id}', 'ar1', 'artist')`
     );
 
   const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}) => {
     const rows = tracks.map(
-      ({ id, lastPlayed = 'Unknown', playCount = 0, rating = 0, love = '' }) =>
-        `M:\\Artist\\Album;${id}.mp3;Album;${id};${lastPlayed};${playCount};${rating};${love};0`
+      ({ id, title = id, folder = 'Artist\\Album', lastPlayed = 'Unknown', playCount = 0, rating = 0, love = '' }) =>
+        `M:\\${folder};${id}.mp3;Album;${title};${lastPlayed};${playCount};${rating};${love};0`
     );
     fs.writeFileSync(
       'export.csv',
@@ -176,11 +192,88 @@ describe('sync rules on a real database', () => {
     ]);
   });
 
+  describe('file names and folders in another case', () => {
+    const cases = [
+      { name: 'an accented letter', files: ['Artist/Album/École'], track: 'école', expected: 'Artist/Album/École' },
+      {
+        name: 'several accented letters',
+        files: ['Artist/Album/ÉTÉ À PARIS'],
+        track: 'été à paris',
+        expected: 'Artist/Album/ÉTÉ À PARIS'
+      },
+      { name: 'a ligature', files: ['Artist/Album/Œuvre'], track: 'œuvre', expected: 'Artist/Album/Œuvre' },
+      { name: 'another alphabet', files: ['Artist/Album/Привет'], track: 'привет', expected: 'Artist/Album/Привет' },
+      {
+        name: 'an accented folder',
+        files: ['Artist/ÉTÉ/Song'],
+        track: 'song',
+        folder: 'Artist\\été',
+        expected: 'Artist/ÉTÉ/Song'
+      },
+      {
+        name: 'an accent stored as a separate character',
+        files: ['Artist/Album/École'.normalize('NFD')],
+        track: 'École'.normalize('NFC'),
+        expected: 'Artist/Album/École'.normalize('NFD')
+      },
+      { name: 'both cases', files: ['Artist/Album/École', 'Artist/Album/école'], track: 'école', expected: 'Artist/Album/école' },
+      {
+        name: 'SQL wildcards',
+        files: ['Artist/Album/100 a live', 'Artist/Album/100%_live'],
+        track: '100%_live',
+        expected: 'Artist/Album/100%_live'
+      },
+      { name: 'a missing accent', files: ['Artist/Album/École'], track: 'Ecole' },
+      { name: 'a longer file name', files: ['Artist/Album/02 - École'], track: 'École' },
+      { name: 'another folder', files: ['Artist/Other/École'], track: 'école' },
+      { name: 'another title', files: ['Artist/Album/École'], track: 'école', title: 'Another title' }
+    ];
+
+    for (const { name, files, track, title = 'Title', folder, expected } of cases) {
+      it(`should ${expected ? 'match' : 'not match'} with ${name}`, async () => {
+        for (const file of files) {
+          const [, artistFolder, fileName] = file.match(/^(.*)\/(.*)$/) as string[];
+          addTrack(file, { file: fileName, title: 'Title', folder: artistFolder });
+        }
+        await fullSync([{ id: track, title, folder, playCount: 1 }]);
+        assert.deepStrictEqual(
+          select("SELECT item_id FROM annotation WHERE item_type = 'media_file'").map(row => row.item_id),
+          expected ? [expected] : []
+        );
+      });
+    }
+  });
+
+  it('should match tracks despite case differences in their path, but prefer an exact match', async () => {
+    for (const id of ['case', 'a-other-case', 'exact', 'spaces']) {
+      addTrack(id);
+    }
+    execute(
+      "UPDATE media_file SET path = 'Artist/ALBUM/Case.mp3' WHERE id = 'case'",
+      "UPDATE media_file SET path = 'Artist/album/exact.mp3', title = 'exact' WHERE id = 'a-other-case'",
+      "UPDATE media_file SET title = 'spaces ' WHERE id = 'spaces'"
+    );
+
+    await fullSync(['case', 'exact', 'spaces'].map(id => ({ id, playCount: 2 })));
+
+    assert.deepStrictEqual(select("SELECT item_id FROM annotation WHERE item_type = 'media_file' ORDER BY item_id"), [
+      { item_id: 'case' },
+      { item_id: 'exact' }
+    ]);
+  });
+
   it('should not give the plays of a missing file to another file with the same name', async () => {
     addTrack('gone', { file: 'Intro', missing: 1 });
     addTrack('other', { file: 'Intro', folder: 'Other Artist/Album' });
     await fullSync([{ id: 'Intro', playCount: 3 }]);
     assert.deepStrictEqual(select('SELECT * FROM annotation'), []);
+  });
+
+  it('should prefer a present file with another case to a missing one', async () => {
+    addTrack('gone', { file: 't1', missing: 1 });
+    addTrack('present', { file: 't1', folder: 'Artist/ALBUM' });
+    await fullSync([{ id: 't1', playCount: 3 }]);
+    assert.deepStrictEqual(select("SELECT item_id FROM annotation WHERE item_type = 'media_file'"), [{ item_id: 'present' }]);
   });
 
   it('should ignore missing files', async () => {
