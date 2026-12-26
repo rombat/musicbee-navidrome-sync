@@ -300,13 +300,20 @@ class MBNDSynchronizer {
   /**
    * Unified CSV processing function that can either count or process tracks
    */
-  async processCsv(mode: 'count' | 'process', onTrack: ((track: CsvTrack) => void) | null = null): Promise<number> {
+  async processCsv(
+    mode: 'count' | 'process',
+    onTrack: ((track: CsvTrack) => void) | null = null,
+    onMalformedRow: ((lineNumber: number, content: string) => void) | null = null
+  ): Promise<number> {
     const { options: syncOptions, paths } = this;
     let headerProcessed = false;
     let processedCount = 0;
+    let columnCount = 0;
 
-    const colParser: Record<string, string | ((item: string) => unknown)> = {
-      playCount: 'number',
+    const colParser: Record<string, string | ((item: string, header: string, track: unknown, cells: string[]) => unknown)> = {
+      // Stays a text when the row is malformed: cut short, or shifted by a delimiter inside a value without quotes
+      playCount: (item, _header, _track, cells) =>
+        cells.length === columnCount && /^\d*$/.test(item.trim()) ? Number(item) : item,
       rating: (item: string) => {
         let rating = Number.parseInt(item, 10);
         if (!rating) {
@@ -317,7 +324,6 @@ class MBNDSynchronizer {
         }
         return rating;
       },
-      lastPlayed: (item: string) => this.parseLastPlayed(item),
       love: (item: string) => (item?.trim() ? 1 : 0)
     };
 
@@ -327,7 +333,6 @@ class MBNDSynchronizer {
       }
 
       colParser.albumRating = 'number';
-      colParser.playCount = 'number';
       colParser.skipCount = 'number';
       colParser.dateAdded = (item: string) =>
         dayjs(item, syncOptions.datetimeFormat).isValid() ? dayjs(item, syncOptions.datetimeFormat).utc() : null;
@@ -352,7 +357,18 @@ class MBNDSynchronizer {
         }
         return fileLineString;
       })
-      .subscribe((track: CsvTrack) => {
+      .on('header', (headers: string[]) => {
+        columnCount = headers.length;
+      })
+      .subscribe((track: CsvTrack, index: number) => {
+        if (!Number.isInteger(track.playCount)) {
+          // After the header, and counted from 1. Approximate: csvtojson skips blank lines
+          onMalformedRow?.(index + 2, Object.values(track).join(';'));
+          return;
+        }
+        // Not in colParser: the date of a malformed row must not stop the sync
+        track.lastPlayed = this.parseLastPlayed(track.lastPlayed as unknown as string);
+
         if (mode === 'count') {
           onTrack?.(track); // every track, even never played
         }
@@ -385,6 +401,7 @@ class MBNDSynchronizer {
     let trackUpdatedCount = 0;
     let notFoundTracksCount = 0;
     const notFoundTracks: string[] = [];
+    let malformedRowsCount = 0;
 
     // Missing files stay candidates, after the present ones: their plays must not go to another file with the same name
     const missingColumn = database.hasMissingColumn() ? 'mf.missing' : '0';
@@ -428,12 +445,19 @@ class MBNDSynchronizer {
 
     // Score of the closest MusicBee track for each Navidrome file
     const bestScores = new Map<string, number>();
-    const totalEligibleTracks = await this.processCsv('count', track => {
+    const onTrack = (track: CsvTrack) => {
       const file = findTrack(track);
       if (file) {
         bestScores.set(file.id, Math.max(getMatchScore(track, file), bestScores.get(file.id) ?? 0));
       }
-    });
+    };
+    const onMalformedRow = (lineNumber: number, content: string) => {
+      malformedRowsCount++;
+      if (options.verbose) {
+        console.error(`malformed CSV row ignored around line ${lineNumber}: ${content}`);
+      }
+    };
+    const totalEligibleTracks = await this.processCsv('count', onTrack, onMalformedRow);
     console.log(`${paths.csvFilePath} parsed successfully, ${totalEligibleTracks} potential tracks to be updated`);
 
     console.log('Processing tracks...');
@@ -528,6 +552,11 @@ class MBNDSynchronizer {
 
     progressBar?.stop();
     console.log(`${trackUpdatedCount} tracks updated`);
+
+    if (malformedRowsCount > 0) {
+      const hint = options.verbose ? '' : ' (use --verbose to see them)';
+      console.warn(`${malformedRowsCount} malformed CSV rows ignored${hint}`);
+    }
 
     if (notFoundTracksCount > 0) {
       console.warn(`${notFoundTracksCount} tracks not found`);

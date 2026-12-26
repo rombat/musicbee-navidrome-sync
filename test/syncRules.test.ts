@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import { init } from '../lib/Database.js';
 import { MBNDSynchronizer, type RawSyncOptions } from '../lib/MBNDSynchronizer.js';
@@ -53,26 +53,33 @@ describe('sync rules on a real database', () => {
       `INSERT INTO media_file_artists VALUES ('${id}', 'ar1', 'artist')`
     );
 
-  const writeCsv = (tracks: CsvTrack[]) => {
+  const writeCsv = (tracks: CsvTrack[], extraLines: string[] = []) => {
     const rows = tracks.map(
       ({ id, title = id, folder = 'Artist\\Album', lastPlayed = 'Unknown', playCount = 0, rating = 0, love = '' }) =>
         `M:\\${folder};${id}.mp3;Album;${title};${lastPlayed};${playCount};${rating};${love};0`
     );
     fs.writeFileSync(
       'export.csv',
-      ['<File path>;<Filename>;<Folder>;<Title>;<Last Played>;<Play Count>;<Rating>;<Love>;<Skip Count>', ...rows].join('\n')
+      [
+        '<File path>;<Filename>;<Folder>;<Title>;<Last Played>;<Play Count>;<Rating>;<Love>;<Skip Count>',
+        ...rows,
+        ...extraLines
+      ].join('\n')
     );
   };
 
-  const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}) => {
-    writeCsv(tracks);
-    await new MBNDSynchronizer({
+  const syncExport = (options: RawSyncOptions = {}) =>
+    new MBNDSynchronizer({
       csv: 'export.csv',
       db: 'navidrome.db',
       datetimeFormat: 'DD/MM/YYYY HH:mm',
       verbose: true,
       ...options
     }).run('fullSync');
+
+  const fullSync = async (tracks: CsvTrack[], options: RawSyncOptions = {}, extraLines: string[] = []) => {
+    writeCsv(tracks, extraLines);
+    await syncExport(options);
   };
 
   beforeEach(() => {
@@ -448,6 +455,112 @@ describe('sync rules on a real database', () => {
         });
       });
     }
+  });
+
+  describe('malformed CSV rows', () => {
+    const annotations = () =>
+      select("SELECT item_id, play_count, rating, starred FROM annotation WHERE item_type = 'media_file' ORDER BY item_id");
+    const onlyT2Updated = [
+      { item_id: 't1', play_count: 5, rating: 0, starred: 0 },
+      { item_id: 't2', play_count: 9, rating: 0, starred: 0 }
+    ];
+    const messages = (method: 'warn' | 'error') => {
+      const mocked = mock.method(console, method, () => {});
+      return () => mocked.mock.calls.map(call => String(call.arguments[0]));
+    };
+
+    beforeEach(() => {
+      addTrack('t1');
+      addTrack('t2');
+      execute("INSERT INTO annotation (user_id, item_id, item_type, play_count) VALUES ('oldest', 't1', 'media_file', 5)");
+    });
+
+    afterEach(() => mock.restoreAll());
+
+    const start = 'M:\\Artist\\Album;t1.mp3;Album;t1';
+    const rows = [
+      { name: 'a row cut short', row: 'Total' },
+      { name: 'a row without play count', row: start },
+      { name: 'a row cut after the play count', row: `${start};Unknown;50` },
+      { name: 'a row without its last column', row: `${start};Unknown;50;100;L` },
+      { name: 'columns shifted by a delimiter, with an empty last column', row: `${start}; live;;50;100;L;` },
+      { name: 'columns shifted by a delimiter, with a date', row: `${start}; live;15/06/2024 12:00;50;100;;0` },
+      { name: 'columns shifted by a delimiter, never played', row: `${start}; live;Unknown;50;100;;0` },
+      { name: 'columns shifted by a delimiter, with digits', row: `${start}; 1999 remaster;15/06/2024 12:00;50;100;;0` },
+      { name: 'a play count which is not a number', row: `${start};Unknown;many;100;;0` },
+      { name: 'a play count with a separator', row: `${start};Unknown;1,234;100;;0` },
+      { name: 'a negative play count', row: `${start};Unknown;-1;100;;0` }
+    ];
+    for (const { name, row } of rows) {
+      for (const first of [false, true]) {
+        it(`should ignore ${name}${first ? ' with --first' : ''}, and sync the other ones`, async () => {
+          await fullSync([{ id: 't2', playCount: 9 }], { first }, [row]);
+          assert.deepStrictEqual(annotations(), onlyT2Updated);
+        });
+      }
+    }
+
+    it('should ignore columns shifted after the play count', async () => {
+      fs.writeFileSync(
+        'export.csv',
+        [
+          '<File path>;<Filename>;<Folder>;<Play Count>;<Title>;<Rating>;<Love>;<Last Played>;<Skip Count>',
+          'M:\\Artist\\Album;t1.mp3;Album;50;t1; live;100;L;Unknown;0',
+          'M:\\Artist\\Album;t2.mp3;Album;9;t2;;;Unknown;0'
+        ].join('\n')
+      );
+      await syncExport();
+      assert.deepStrictEqual(annotations(), onlyT2Updated);
+    });
+
+    it('should accept columns exported twice or without name', async () => {
+      fs.writeFileSync(
+        'export.csv',
+        [
+          '<File path>;<Filename>;<Folder>;<Title>;<Last Played>;<Play Count>;<Rating>;<Love>;<Skip Count>;<Rating>;;',
+          'M:\\Artist\\Album;t1.mp3;Album;t1; live;Unknown;50;100;L;0;100;;',
+          'M:\\Artist\\Album;t2.mp3;Album;t2;Unknown;9;;;0;;;'
+        ].join('\n')
+      );
+      await syncExport();
+      assert.deepStrictEqual(annotations(), onlyT2Updated);
+    });
+
+    it('should accept empty values', async () => {
+      await fullSync([], {}, [`${start};;;80;;`]);
+      assert.deepStrictEqual(select("SELECT play_count, rating FROM annotation WHERE item_id = 't1'"), [
+        { play_count: 5, rating: 4 }
+      ]);
+    });
+
+    it('should tell how many rows were ignored, and which ones with --verbose', async () => {
+      const warnings = messages('warn');
+      const errors = messages('error');
+      await fullSync([{ id: 't2', playCount: 9 }], { verbose: true }, [
+        'Total',
+        `${start};Unknown;6;;;0`,
+        `${start};Unknown;many;;;0`
+      ]);
+      assert.deepStrictEqual(errors(), [
+        'malformed CSV row ignored around line 3: Total',
+        `malformed CSV row ignored around line 5: ${start};Unknown;many;0;0;0`
+      ]);
+      assert.deepStrictEqual(warnings(), ['2 malformed CSV rows ignored']);
+    });
+
+    it('should only tell how many rows were ignored without --verbose', async () => {
+      const warnings = messages('warn');
+      const errors = messages('error');
+      await fullSync([{ id: 't2', playCount: 9 }], { verbose: false }, ['Total']);
+      assert.deepStrictEqual(errors(), []);
+      assert.deepStrictEqual(warnings(), ['1 malformed CSV rows ignored (use --verbose to see them)']);
+    });
+
+    it('should not warn when every row is fine', async () => {
+      const warnings = messages('warn');
+      await fullSync([{ id: 't2', playCount: 9 }]);
+      assert.deepStrictEqual(warnings(), []);
+    });
   });
 
   describe('last played dates', () => {
